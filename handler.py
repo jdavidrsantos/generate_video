@@ -225,10 +225,15 @@ def handler(job):
     prompt["135"]["inputs"]["positive_prompt"] = job_input["prompt"]
     prompt["135"]["inputs"]["negative_prompt"] = job_input.get("negative_prompt", "bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards")
     
-    # CORRECCIÓN: Usar get() para que no falle si no envías 'seed' o 'cfg'
     prompt["220"]["inputs"]["seed"] = job_input.get("seed", 42)
     prompt["540"]["inputs"]["seed"] = job_input.get("seed", 42)
-    prompt["540"]["inputs"]["cfg"] = job_input.get("cfg", 2.0)
+    
+    cfg_val = job_input.get("cfg", 2.0)
+    if "540" in prompt:
+        prompt["540"]["inputs"]["cfg"] = cfg_val
+    if "570" in prompt:
+        prompt["570"]["inputs"]["cfg_scale_start"] = cfg_val
+        prompt["570"]["inputs"]["cfg_scale_end"] = cfg_val
     
     original_width = job_input.get("width", 480)
     original_height = job_input.get("height", 832)
@@ -243,12 +248,13 @@ def handler(job):
     prompt["498"]["inputs"]["context_overlap"] = job_input.get("context_overlap", 48)
     prompt["498"]["inputs"]["context_frames"] = length
 
-    if "834" in prompt:
-        prompt["834"]["inputs"]["steps"] = steps
-        logger.info(f"Steps set to: {steps}")
-        lowsteps = int(steps*0.6)
-        prompt["829"]["inputs"]["step"] = lowsteps
-        logger.info(f"LowSteps set to: {lowsteps}")
+    if "569" in prompt:
+        prompt["569"]["inputs"]["value"] = steps
+        logger.info(f"Total Steps set to: {steps}")
+    if "575" in prompt:
+        split_step = max(1, int(steps * 0.5))
+        prompt["575"]["inputs"]["value"] = split_step
+        logger.info(f"Split Step set to: {split_step}")
 
     if end_image_path_local:
         prompt["617"]["inputs"]["image"] = end_image_path_local
