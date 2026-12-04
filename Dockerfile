@@ -53,6 +53,16 @@ RUN cd /ComfyUI/custom_nodes && \
     cd ComfyUI-AdaptiveWindowSize/ComfyUI-AdaptiveWindowSize && \
     mv * ../
 
+# Frame interpolation (RIFE) for smooth 32 fps output. The no-cupy requirements
+# are enough for RIFE; opencv is skipped because KJNodes already installs it.
+RUN cd /ComfyUI/custom_nodes && \
+    git clone https://github.com/Fannovel16/ComfyUI-Frame-Interpolation && \
+    cd ComfyUI-Frame-Interpolation && \
+    grep -vi opencv requirements-no-cupy.txt > /tmp/vfi-requirements.txt && \
+    pip install -r /tmp/vfi-requirements.txt && \
+    mkdir -p ckpts/rife && \
+    wget -q https://huggingface.co/marduk191/rife/resolve/main/rife49.pth -O ckpts/rife/rife49.pth
+
 RUN wget -q https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/I2V/Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors -O /ComfyUI/models/diffusion_models/Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors
 RUN wget -q https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/I2V/Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors -O /ComfyUI/models/diffusion_models/Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors
 

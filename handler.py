@@ -31,24 +31,24 @@ S3_ACCESS_KEY = os.getenv("AWS_ACCESS_KEY_ID", "")
 S3_SECRET_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "")
 S3_PUBLIC_URL = "https://ai.crearapido.com"
 
-def upload_to_s3(file_path):
+def upload_to_s3(file_path, folder="videos", ext="mp4", content_type="video/mp4"):
     s3_client = boto3.client(
         's3',
         region_name=S3_REGION,
         aws_access_key_id=S3_ACCESS_KEY,
         aws_secret_access_key=S3_SECRET_KEY
     )
-    
-    # Generamos un nombre único para el video
-    file_name = f"videos/wan2_2_{uuid.uuid4().hex[:12]}.mp4"
+
+    # Generamos un nombre único para el archivo
+    file_name = f"{folder}/wan2_2_{uuid.uuid4().hex[:12]}.{ext}"
     logger.info(f"Subiendo a S3: {file_name}")
-    
+
     # Subimos el archivo a S3
     s3_client.upload_file(
-        file_path, 
-        S3_BUCKET, 
-        file_name, 
-        ExtraArgs={'ContentType': 'video/mp4'}
+        file_path,
+        S3_BUCKET,
+        file_name,
+        ExtraArgs={'ContentType': content_type}
     )
     
     # Retornamos la URL pública usando el dominio configurado
@@ -173,7 +173,20 @@ def get_videos(ws, prompt):
                         videos_output.append({"error": str(e), "path": video_path})
                 else:
                     videos_output.append({"path": video_path})
-                    
+        # Still images (the lossless last frame) are uploaded as PNG.
+        for image in node_output.get('images', []) or []:
+            if image.get('type') != 'output':
+                continue
+            try:
+                data = get_image(image['filename'], image.get('subfolder', ''), image['type'])
+                local = os.path.join("/tmp", f"frame_{uuid.uuid4().hex[:12]}.png")
+                with open(local, 'wb') as f:
+                    f.write(data)
+                url = upload_to_s3(local, "frames", "png", "image/png") if USE_S3 else None
+                videos_output.append({"image_url": url} if url else {"image_path": local})
+            except Exception as e:
+                logger.error(f"❌ Error subiendo cuadro: {e}")
+
         output_videos[node_id] = videos_output
 
     return output_videos
@@ -227,17 +240,21 @@ def talk_size(image_path, job_input):
     return long_side, to_nearest_multiple_of_16(long_side * h / w)
 
 
-def run_comfy(prompt):
-    ws_url = f"ws://{server_address}:8188/ws?clientId={client_id}"
+def wait_for_comfy():
     http_url = f"http://{server_address}:8188/"
     for attempt in range(180):
         try:
             urllib.request.urlopen(http_url, timeout=5)
-            break
+            return
         except Exception:
             if attempt == 179:
                 raise Exception("ComfyUI is not reachable.")
             time.sleep(1)
+
+
+def run_comfy(prompt):
+    ws_url = f"ws://{server_address}:8188/ws?clientId={client_id}"
+    wait_for_comfy()
     ws = websocket.WebSocket()
     for attempt in range(36):
         try:
@@ -251,6 +268,99 @@ def run_comfy(prompt):
         return get_videos(ws, prompt)
     finally:
         ws.close()
+
+
+# ==========================================
+# FINISHING for Wan 2.2 clips (on by default, each step can be turned off):
+#  - color_match: pulls every frame's colour back to the start image, so a
+#    take chained over several clips does not drift in skin tone or light.
+#  - interpolate: RIFE doubles 16 fps to 32 fps for smooth motion.
+#  - last_frame: the final frame as a lossless PNG, to start the next clip
+#    of a continuous take without MP4 compression loss.
+# A step whose custom node is missing is skipped, never fails the job.
+# ==========================================
+WAN_FPS = 16
+RIFE_CKPT = os.getenv("RIFE_CKPT", "rife49.pth")
+_node_cache = {}
+
+
+def has_node(class_type):
+    if class_type in _node_cache:
+        return _node_cache[class_type]
+    try:
+        url = f"http://{server_address}:8188/object_info/{urllib.parse.quote(class_type)}"
+        with urllib.request.urlopen(url, timeout=10) as response:
+            found = class_type in json.loads(response.read())
+        _node_cache[class_type] = found
+        if not found:
+            logger.warning(f"Node '{class_type}' is not installed; skipping that step.")
+        return found
+    except Exception as e:
+        logger.warning(f"Could not check node '{class_type}': {e}")
+        return False
+
+
+def flag(job_input, key, default=True):
+    value = job_input.get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(value)
+
+
+def add_finishing(prompt, job_input):
+    """Adds colour match, last-frame PNG and interpolation after the VAE
+    decode that feeds the video writer (node 131). Returns the output fps."""
+    writer = prompt["131"]["inputs"]
+    frames = writer["images"]
+    fps = WAN_FPS
+
+    strength = job_input.get("color_match", 0.5)
+    try:
+        strength = float(strength) if not isinstance(strength, bool) else (0.5 if strength else 0.0)
+    except (TypeError, ValueError):
+        strength = 0.5
+    if strength > 0 and has_node("ColorMatch"):
+        prompt["900"] = {
+            "class_type": "ColorMatch",
+            "inputs": {
+                "image_ref": ["171", 0],  # the resized start image
+                "image_target": frames,
+                "method": "mkl",
+                "strength": min(strength, 1.0),
+                "multithread": True,
+            },
+        }
+        frames = ["900", 0]
+
+    if flag(job_input, "last_frame") and has_node("ImageFromBatch"):
+        prompt["901"] = {
+            "class_type": "ImageFromBatch",
+            "inputs": {"image": frames, "batch_index": -1, "length": 1},
+        }
+        prompt["902"] = {
+            "class_type": "SaveImage",
+            "inputs": {"images": ["901", 0], "filename_prefix": "wan_last_frame"},
+        }
+
+    if flag(job_input, "interpolate") and has_node("RIFE VFI"):
+        prompt["903"] = {
+            "class_type": "RIFE VFI",
+            "inputs": {
+                "ckpt_name": RIFE_CKPT,
+                "frames": frames,
+                "clear_cache_after_n_frames": 10,
+                "multiplier": 2,
+                "fast_mode": True,
+                "ensemble": True,
+                "scale_factor": 1.0,
+            },
+        }
+        frames = ["903", 0]
+        fps = WAN_FPS * 2
+
+    writer["images"] = frames
+    writer["frame_rate"] = fps
+    return fps
 
 
 def handle_talk(job_input, task_id):
@@ -398,42 +508,31 @@ def handler(job):
                     prompt[low_lora_node_id]["inputs"][f"lora_{i+1}"] = lora_low
                     prompt[low_lora_node_id]["inputs"][f"strength_{i+1}"] = lora_low_weight
 
-    ws_url = f"ws://{server_address}:8188/ws?clientId={client_id}"
-    logger.info(f"Connecting to WebSocket: {ws_url}")
-    
-    http_url = f"http://{server_address}:8188/"
-    max_http_attempts = 180
-    for http_attempt in range(max_http_attempts):
-        try:
-            response = urllib.request.urlopen(http_url, timeout=5)
-            break
-        except Exception as e:
-            if http_attempt == max_http_attempts - 1:
-                raise Exception("ComfyUI 서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요.")
-            time.sleep(1)
-    
-    ws = websocket.WebSocket()
-    max_attempts = int(180/5)
-    for attempt in range(max_attempts):
-        try:
-            ws.connect(ws_url)
-            break
-        except Exception as e:
-            if attempt == max_attempts - 1:
-                raise Exception("웹소켓 연결 시간 초과 (3분)")
-            time.sleep(5)
-            
-    videos = get_videos(ws, prompt)
-    ws.close()
+    # Finishing needs ComfyUI up to know which custom nodes are installed.
+    wait_for_comfy()
+    fps = add_finishing(prompt, job_input)
+    logger.info(f"Finishing: output at {fps} fps, nodes {[k for k in ('900', '902', '903') if k in prompt]}")
+
+    videos = run_comfy(prompt)
 
     # Retornar el resultado directamente si existe
     if isinstance(videos, dict) and "error" in videos:
         return videos
 
+    video = None
+    last_frame = None
     for node_id in videos:
-        if videos[node_id]:
-            return {"video": videos[node_id][0]}
-    
-    return {"error": "비디오를를 찾을 수 없습니다."}
+        for item in videos[node_id] or []:
+            if video is None and ("url" in item or "path" in item or "error" in item):
+                video = item
+            if last_frame is None and item.get("image_url"):
+                last_frame = item["image_url"]
+    if video is None:
+        return {"error": "비디오를를 찾을 수 없습니다."}
+    # "video" stays the first key: older clients take the first URL found.
+    result = {"video": video, "fps": fps}
+    if last_frame:
+        result["last_frame"] = last_frame
+    return result
 
 runpod.serverless.start({"handler": handler})

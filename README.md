@@ -154,6 +154,11 @@ The `input` object must contain the following fields. Images can be input using 
 | `length` | `integer` | No | `81` | Length of the generated video |
 | `steps` | `integer` | No | `10` | Number of denoising steps |
 | `context_overlap` | `integer` | No | `48` | Context overlap value |
+| `interpolate` | `boolean` | No | `true` | RIFE frame interpolation: 16 fps becomes 32 fps (same length, smoother motion) |
+| `color_match` | `float` | No | `0.5` | Pulls each frame's colour toward the start image (0 = off, 1 = full), so chained clips of one take do not drift |
+| `last_frame` | `boolean` | No | `true` | Also returns the final frame as a lossless PNG (`last_frame`), to start the next clip of a continuous take |
+
+Each finishing step is skipped, never failing the job, when its custom node is not installed. The output adds `fps` and, when enabled, `last_frame` next to `video`.
 
 **Request Examples:**
 
