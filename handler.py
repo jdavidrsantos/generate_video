@@ -8,6 +8,7 @@ import uuid
 import logging
 import urllib.request
 import urllib.parse
+import urllib.error
 import binascii
 import subprocess
 import time
@@ -117,10 +118,70 @@ def save_base64_to_file(base64_data, temp_dir, output_filename):
 def queue_prompt(prompt):
     url = f"http://{server_address}:8188/prompt"
     logger.info(f"Queueing prompt to: {url}")
+    complete_inputs(prompt)
     p = {"prompt": prompt, "client_id": client_id}
     data = json.dumps(p).encode('utf-8')
     req = urllib.request.Request(url, data=data)
-    return json.loads(urllib.request.urlopen(req).read())
+    try:
+        return json.loads(urllib.request.urlopen(req).read())
+    except urllib.error.HTTPError as e:
+        # ComfyUI explains a rejected graph in the body; surface it in the job error.
+        detail = e.read().decode("utf-8", "replace")
+        try:
+            body = json.loads(detail)
+            parts = [body.get("error", {}).get("message", "")]
+            for node_id, info in (body.get("node_errors") or {}).items():
+                for err in info.get("errors", []):
+                    parts.append(f"node {node_id} ({info.get('class_type')}): "
+                                 f"{err.get('message')} {err.get('details', '')}".strip())
+            detail = " | ".join(p for p in parts if p)
+        except Exception:
+            pass
+        logger.error(f"ComfyUI rejected the workflow: {detail}")
+        raise Exception(f"ComfyUI rejected the workflow: {detail[:1500]}")
+
+
+_input_cache = {}
+
+
+def node_inputs(class_type):
+    """The node's required inputs from ComfyUI (cached), or None if unknown."""
+    if class_type not in _input_cache:
+        try:
+            url = f"http://{server_address}:8188/object_info/{urllib.parse.quote(class_type)}"
+            with urllib.request.urlopen(url, timeout=10) as response:
+                info = json.loads(response.read()).get(class_type) or {}
+            _input_cache[class_type] = (info.get("input") or {}).get("required") or {}
+        except Exception as e:
+            logger.warning(f"Could not read inputs of '{class_type}': {e}")
+            _input_cache[class_type] = None
+    return _input_cache[class_type]
+
+
+def complete_inputs(prompt):
+    """Fills any required input a node gained upstream (custom nodes are
+    installed from their latest code) with the node's own default, so a new
+    option never rejects the whole workflow."""
+    for node_id, node in prompt.items():
+        required = node_inputs(node.get("class_type", ""))
+        if not required:
+            continue
+        inputs = node.setdefault("inputs", {})
+        for name, spec in required.items():
+            if name in inputs or not isinstance(spec, list) or not spec:
+                continue
+            kind = spec[0]
+            opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+            if "default" in opts:
+                value = opts["default"]
+            elif isinstance(kind, list) and kind:
+                value = kind[0]
+            elif kind == "COMBO" and opts.get("options"):
+                value = opts["options"][0]
+            else:
+                continue  # A link input (IMAGE, LATENT...) cannot be guessed.
+            inputs[name] = value
+            logger.info(f"Node {node_id} ({node['class_type']}): '{name}' defaulted to {value!r}")
 
 def get_image(filename, subfolder, folder_type):
     url = f"http://{server_address}:8188/view"
@@ -363,6 +424,9 @@ def add_finishing(prompt, job_input):
                 "fast_mode": True,
                 "ensemble": True,
                 "scale_factor": 1.0,
+                "dtype": "float32",
+                "torch_compile": False,
+                "batch_size": 1,
             },
         }
         frames = ["903", 0]
@@ -430,7 +494,8 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
     if interpolate and has_node("RIFE VFI"):
         p["24"] = {"class_type": "RIFE VFI", "inputs": {
             "ckpt_name": RIFE_CKPT, "frames": frames, "clear_cache_after_n_frames": 10,
-            "multiplier": 2, "fast_mode": True, "ensemble": True, "scale_factor": 1.0}}
+            "multiplier": 2, "fast_mode": True, "ensemble": True, "scale_factor": 1.0,
+            "dtype": "float32", "torch_compile": False, "batch_size": 1}}
         frames, fps = ["24", 0], S2V_FPS * 2
     # The voice line is muxed in and the video is cut to its length.
     p["30"] = {"class_type": "VHS_VideoCombine", "inputs": {
