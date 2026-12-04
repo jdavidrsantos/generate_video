@@ -196,13 +196,21 @@ def load_workflow(workflow_path):
         return json.load(file)
 
 # ==========================================
-# LIP-SYNC (InfiniteTalk on Wan 2.1 I2V 480P)
-# A job that carries a voice line ("audio"/"audio_url") returns a talking
-# video of the image's person, mouth in sync with the audio. Same contract
-# as the public InfiniteTalk endpoint: image, audio, prompt, size.
+# TALKING VIDEO (Wan 2.2 S2V: speech-to-video)
+# A job that carries a voice line ("audio"/"audio_url") returns a video of
+# the image's person speaking it: lips in sync, with natural head, face,
+# hand and body motion directed by the prompt. Same contract as the public
+# InfiniteTalk endpoint: image, audio, prompt, size.
 # ==========================================
-TALK_FPS = 25
-TALK_WORKFLOW = "/new_InfiniteTalk_api.json"
+S2V_FPS = 16
+S2V_CHUNK = 77  # frames per S2V window (the model needs at least 73)
+S2V_NEGATIVE = (
+    "static, frozen, still picture, statue, mannequin, motionless, stiff body, "
+    "blurred details, overexposed, low quality, worst quality, JPEG artifacts, "
+    "deformed, disfigured, bad hands, extra fingers, fused fingers, bad face, "
+    "different person, changed outfit, subtitles, text, watermark, many people "
+    "in the background"
+)
 
 
 def audio_seconds(path):
@@ -228,7 +236,9 @@ def talk_size(image_path, job_input):
     if "width" in job_input and "height" in job_input:
         return (to_nearest_multiple_of_16(job_input["width"]),
                 to_nearest_multiple_of_16(job_input["height"]))
-    long_side = 1280 if str(job_input.get("size", "480p")).lower() == "720p" else 832
+    # "720p" renders 1024 on the long side: sharp on phones and inside the
+    # memory a 14B model needs for 77-frame windows.
+    long_side = 1024 if str(job_input.get("size", "480p")).lower() == "720p" else 832
     try:
         from PIL import Image
         with Image.open(image_path) as im:
@@ -363,6 +373,74 @@ def add_finishing(prompt, job_input):
     return fps
 
 
+def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
+                     chunks, seed, steps, interpolate):
+    """Wan 2.2 S2V graph (ComfyUI native nodes), following the official
+    template: a first 77-frame window, then one Extend window per extra
+    77 frames of speech; 4-step Lightning LoRA, cfg 1."""
+    p = {
+        "1": {"class_type": "UNETLoader", "inputs": {
+            "unet_name": "wan2.2_s2v_14B_fp8_scaled.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": ["1", 0], "lora_name": "wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+            "strength_model": 1.0}},
+        "3": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["2", 0], "shift": 8.0}},
+        "4": {"class_type": "CLIPLoader", "inputs": {
+            "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan", "device": "default"}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 0], "text": text}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 0], "text": negative}},
+        "7": {"class_type": "VAELoader", "inputs": {"vae_name": "wan_2.1_vae.safetensors"}},
+        "8": {"class_type": "LoadImage", "inputs": {"image": image_path}},
+        "9": {"class_type": "LoadAudio", "inputs": {"audio": audio_path}},
+        "10": {"class_type": "AudioEncoderLoader", "inputs": {
+            "audio_encoder_name": "wav2vec2_large_english_fp16.safetensors"}},
+        "11": {"class_type": "AudioEncoderEncode", "inputs": {"audio_encoder": ["10", 0], "audio": ["9", 0]}},
+        "12": {"class_type": "WanSoundImageToVideo", "inputs": {
+            "positive": ["5", 0], "negative": ["6", 0], "vae": ["7", 0],
+            "width": width, "height": height, "length": S2V_CHUNK, "batch_size": 1,
+            "audio_encoder_output": ["11", 0], "ref_image": ["8", 0]}},
+        "13": {"class_type": "KSampler", "inputs": {
+            "model": ["3", 0], "positive": ["12", 0], "negative": ["12", 1],
+            "latent_image": ["12", 2], "seed": seed, "steps": steps, "cfg": 1.0,
+            "sampler_name": "uni_pc", "scheduler": "simple", "denoise": 1.0}},
+    }
+    latent = ["13", 0]
+    node = 100
+    for _ in range(max(0, chunks - 1)):
+        ext, sample, concat = str(node), str(node + 1), str(node + 2)
+        p[ext] = {"class_type": "WanSoundImageToVideoExtend", "inputs": {
+            "positive": ["5", 0], "negative": ["6", 0], "vae": ["7", 0],
+            "length": S2V_CHUNK, "video_latent": latent,
+            "audio_encoder_output": ["11", 0], "ref_image": ["8", 0]}}
+        p[sample] = {"class_type": "KSampler", "inputs": {
+            "model": ["3", 0], "positive": [ext, 0], "negative": [ext, 1],
+            "latent_image": [ext, 2], "seed": seed, "steps": steps, "cfg": 1.0,
+            "sampler_name": "uni_pc", "scheduler": "simple", "denoise": 1.0}}
+        p[concat] = {"class_type": "LatentConcat", "inputs": {
+            "samples1": latent, "samples2": [sample, 0], "dim": "t"}}
+        latent = [concat, 0]
+        node += 3
+    # Template fix for the VAE over-baking the first frame: repeat the first
+    # latent frame, decode, then drop the extra decoded frames.
+    p["20"] = {"class_type": "LatentCut", "inputs": {"samples": latent, "dim": "t", "index": 0, "amount": 1}}
+    p["21"] = {"class_type": "LatentConcat", "inputs": {"samples1": ["20", 0], "samples2": latent, "dim": "t"}}
+    p["22"] = {"class_type": "VAEDecode", "inputs": {"samples": ["21", 0], "vae": ["7", 0]}}
+    p["23"] = {"class_type": "ImageFromBatch", "inputs": {"image": ["22", 0], "batch_index": 3, "length": 4096}}
+    frames, fps = ["23", 0], S2V_FPS
+    if interpolate and has_node("RIFE VFI"):
+        p["24"] = {"class_type": "RIFE VFI", "inputs": {
+            "ckpt_name": RIFE_CKPT, "frames": frames, "clear_cache_after_n_frames": 10,
+            "multiplier": 2, "fast_mode": True, "ensemble": True, "scale_factor": 1.0}}
+        frames, fps = ["24", 0], S2V_FPS * 2
+    # The voice line is muxed in and the video is cut to its length.
+    p["30"] = {"class_type": "VHS_VideoCombine", "inputs": {
+        "images": frames, "audio": ["9", 0], "frame_rate": fps, "loop_count": 0,
+        "filename_prefix": "WanS2V", "format": "video/h264-mp4", "pix_fmt": "yuv420p",
+        "crf": 19, "save_metadata": False, "trim_to_audio": True, "pingpong": False,
+        "save_output": True}}
+    return p, fps
+
+
 def handle_talk(job_input, task_id):
     image_url = job_input.get("image") or job_input.get("image_url")
     audio_url = job_input.get("audio") or job_input.get("audio_url") or job_input.get("wav_url")
@@ -381,24 +459,19 @@ def handle_talk(job_input, task_id):
         return {"error": "Lip-sync needs an audio line."}
 
     seconds = audio_seconds(audio_path)
-    # The audio embeds need frames for the whole line plus one motion window;
-    # the video is trimmed back to the audio when it is written.
-    max_frames = int(seconds * TALK_FPS) + 81 if seconds > 0 else 81
+    # One 77-frame window per ~4.8 s of speech; the video is cut to the audio.
+    needed = int(seconds * S2V_FPS) + 4 if seconds > 0 else S2V_CHUNK
+    chunks = max(1, min(int(job_input.get("max_chunks", 4)), -(-needed // S2V_CHUNK)))
     width, height = talk_size(image_path, job_input)
-    logger.info(f"Lip-sync: {seconds:.2f}s audio, {max_frames} frames, {width}x{height}")
-
-    prompt = load_workflow(TALK_WORKFLOW)
-    prompt["284"]["inputs"]["image"] = image_path
-    prompt["125"]["inputs"]["audio"] = audio_path
-    prompt["135"]["inputs"]["positive_prompt"] = job_input.get(
-        "prompt", "A person talking naturally to the camera.")
-    if job_input.get("negative_prompt"):
-        prompt["135"]["inputs"]["negative_prompt"] = job_input["negative_prompt"]
-    prompt["245"]["inputs"]["value"] = width
-    prompt["246"]["inputs"]["value"] = height
-    prompt["270"]["inputs"]["value"] = max_frames
-    prompt["128"]["inputs"]["seed"] = job_input.get("seed", 42)
-    prompt["128"]["inputs"]["steps"] = job_input.get("steps", 6)
+    text = job_input.get("prompt") or (
+        "The person speaks directly to the camera with natural, expressive lip "
+        "movement, lively facial expressions, small head nods and natural hand gestures.")
+    wait_for_comfy()
+    prompt, fps = build_s2v_prompt(
+        image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
+        width, height, chunks, int(job_input.get("seed", 42)),
+        int(job_input.get("steps", 4)), flag(job_input, "interpolate"))
+    logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), {width}x{height}, {fps} fps")
 
     videos = run_comfy(prompt)
     if isinstance(videos, dict) and "error" in videos:
@@ -407,7 +480,7 @@ def handle_talk(job_input, task_id):
         for video in videos[node_id] or []:
             if video.get("url"):
                 # "result" matches the public endpoint; "video" matches this worker.
-                return {"result": video["url"], "video": video}
+                return {"result": video["url"], "video": video, "fps": fps}
     return {"error": "Lip-sync produced no video."}
 # ==========================================
 

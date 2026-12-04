@@ -374,23 +374,28 @@ This project is based on the following original repository. All rights to the mo
 
 The original Wan2.2 project follows its respective license. This template also adheres to that license.
 
-## 🗣️ Lip-sync (InfiniteTalk)
+## 🗣️ Talking video (Wan 2.2 S2V)
 
-A job that includes a voice line returns a talking video of the person in the
-image, mouth in sync with the audio (InfiniteTalk on Wan 2.1 I2V 480P, 25 fps,
-video trimmed to the audio). Jobs without audio use the Wan 2.2 path as before.
+A job that includes a voice line returns a video of the person in the image
+speaking it: lips in sync with the audio, plus natural head, face, hand and
+body motion directed by the prompt (Wan 2.2 S2V 14B, 4-step Lightning LoRA,
+interpolated to 32 fps, cut to the audio's length). Jobs without audio use the
+Wan 2.2 image-to-video path as before.
 
 ```json
 { "input": {
     "image": "https://.../presenter.png",
     "audio": "https://.../line.mp3",
-    "prompt": "A woman speaks enthusiastically to the camera.",
+    "prompt": "She speaks warmly to the camera, smiling and gesturing with her hands.",
     "size": "720p"
 } }
 ```
 
 - `image` / `image_url` / `image_base64` and `audio` / `audio_url` / `audio_base64`.
-- `size`: `480p` (long side 832) or `720p` (long side 1280), keeping the image's
-  aspect ratio; or give `width` and `height`. Optional `seed`, `steps` (default 6).
-- Output: `{"result": "<video url>", "video": {"url": "<video url>"}}` — the same
-  `result` field as the public InfiniteTalk endpoint.
+- `prompt` directs the motion and expression; the mouth follows the audio.
+- `size`: `480p` (long side 832) or `720p` (long side 1024), keeping the image's
+  aspect ratio; or give `width` and `height`.
+- Optional: `seed`, `steps` (default 4), `negative_prompt`, `interpolate`
+  (default `true`), `max_chunks` (77-frame windows, ~4.8 s each, default 4).
+- Output: `{"result": "<video url>", "video": {"url": "<video url>"}, "fps": 32}`;
+  `result` matches the public InfiniteTalk endpoint's contract.
