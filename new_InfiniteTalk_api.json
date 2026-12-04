@@ -1,0 +1,338 @@
+{
+  "120": {
+    "class_type": "MultiTalkModelLoader",
+    "_meta": {
+      "title": "InfiniteTalk Model Loader"
+    },
+    "inputs": {
+      "model": "Wan2_1-InfiniteTalk-Single_fp8_e4m3fn_scaled_KJ.safetensors"
+    }
+  },
+  "122": {
+    "class_type": "WanVideoModelLoader",
+    "_meta": {
+      "title": "Wan 2.1 I2V 480P + InfiniteTalk"
+    },
+    "inputs": {
+      "model": "Wan2_1-I2V-14B-480P_fp8_e4m3fn.safetensors",
+      "base_precision": "bf16",
+      "quantization": "fp8_e4m3fn",
+      "load_device": "offload_device",
+      "attention_mode": "sageattn",
+      "rms_norm_function": "default",
+      "block_swap_args": [
+        "134",
+        0
+      ],
+      "lora": [
+        "138",
+        0
+      ],
+      "multitalk_model": [
+        "120",
+        0
+      ]
+    }
+  },
+  "125": {
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "Voice line"
+    },
+    "inputs": {
+      "audio": "input_audio.mp3"
+    }
+  },
+  "128": {
+    "class_type": "WanVideoSampler",
+    "_meta": {
+      "title": "Sampler"
+    },
+    "inputs": {
+      "steps": 6,
+      "cfg": 1.0,
+      "shift": 11.0,
+      "seed": 42,
+      "force_offload": true,
+      "scheduler": "dpm++_sde",
+      "riflex_freq_index": 0,
+      "denoise_strength": 1,
+      "batched_cfg": false,
+      "rope_function": "comfy",
+      "start_step": 0,
+      "end_step": -1,
+      "add_noise_to_samples": true,
+      "model": [
+        "122",
+        0
+      ],
+      "image_embeds": [
+        "192",
+        0
+      ],
+      "text_embeds": [
+        "135",
+        0
+      ],
+      "multitalk_embeds": [
+        "194",
+        0
+      ]
+    }
+  },
+  "129": {
+    "class_type": "WanVideoVAELoader",
+    "inputs": {
+      "model_name": "Wan2_1_VAE_bf16.safetensors",
+      "precision": "bf16"
+    }
+  },
+  "130": {
+    "class_type": "WanVideoDecode",
+    "inputs": {
+      "enable_vae_tiling": false,
+      "tile_x": 272,
+      "tile_y": 272,
+      "tile_stride_x": 144,
+      "tile_stride_y": 128,
+      "normalization": "default",
+      "vae": [
+        "129",
+        0
+      ],
+      "samples": [
+        "128",
+        0
+      ]
+    }
+  },
+  "131": {
+    "class_type": "VHS_VideoCombine",
+    "_meta": {
+      "title": "Talking video (25 fps, with the voice)"
+    },
+    "inputs": {
+      "frame_rate": 25,
+      "loop_count": 0,
+      "filename_prefix": "InfiniteTalk",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "trim_to_audio": true,
+      "pingpong": false,
+      "save_output": true,
+      "images": [
+        "130",
+        0
+      ],
+      "audio": [
+        "125",
+        0
+      ]
+    }
+  },
+  "134": {
+    "class_type": "WanVideoBlockSwap",
+    "inputs": {
+      "blocks_to_swap": 20,
+      "offload_img_emb": false,
+      "offload_txt_emb": false,
+      "use_non_blocking": true,
+      "vace_blocks_to_swap": 0,
+      "prefetch_blocks": 1,
+      "block_swap_debug": false
+    }
+  },
+  "135": {
+    "class_type": "WanVideoTextEncode",
+    "inputs": {
+      "positive_prompt": "A person talking naturally to the camera.",
+      "negative_prompt": "bright tones, overexposed, static, blurred details, subtitles, text, watermark, worst quality, low quality, JPEG compression residue, ugly, deformed, disfigured, poorly drawn face, poorly drawn hands, extra fingers, fused fingers, mouth out of sync, changed face, different person, changed outfit, still picture, messy background, many people in the background",
+      "force_offload": true,
+      "use_disk_cache": false,
+      "device": "gpu",
+      "t5": [
+        "136",
+        0
+      ]
+    }
+  },
+  "136": {
+    "class_type": "LoadWanVideoT5TextEncoder",
+    "inputs": {
+      "model_name": "umt5-xxl-enc-bf16.safetensors",
+      "precision": "bf16",
+      "load_device": "offload_device",
+      "quantization": "disabled"
+    }
+  },
+  "137": {
+    "class_type": "DownloadAndLoadWav2VecModel",
+    "inputs": {
+      "model": "TencentGameMate/chinese-wav2vec2-base",
+      "base_precision": "fp16",
+      "load_device": "main_device"
+    }
+  },
+  "138": {
+    "class_type": "WanVideoLoraSelect",
+    "_meta": {
+      "title": "lightx2v 480p distill (few steps)"
+    },
+    "inputs": {
+      "lora": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+      "strength": 1,
+      "low_mem_load": false,
+      "merge_loras": false
+    }
+  },
+  "192": {
+    "class_type": "WanVideoImageToVideoMultiTalk",
+    "inputs": {
+      "width": [
+        "291",
+        1
+      ],
+      "height": [
+        "291",
+        2
+      ],
+      "frame_window_size": 81,
+      "motion_frame": 9,
+      "force_offload": false,
+      "colormatch": "disabled",
+      "tiled_vae": false,
+      "mode": "infinitetalk",
+      "vae": [
+        "129",
+        0
+      ],
+      "start_image": [
+        "291",
+        0
+      ],
+      "clip_embeds": [
+        "237",
+        0
+      ]
+    }
+  },
+  "194": {
+    "class_type": "MultiTalkWav2VecEmbeds",
+    "inputs": {
+      "normalize_loudness": true,
+      "num_frames": [
+        "270",
+        0
+      ],
+      "fps": 25,
+      "audio_scale": 1,
+      "audio_cfg_scale": 1,
+      "multi_audio_type": "para",
+      "wav2vec_model": [
+        "137",
+        0
+      ],
+      "audio_1": [
+        "125",
+        0
+      ]
+    }
+  },
+  "237": {
+    "class_type": "WanVideoClipVisionEncode",
+    "inputs": {
+      "strength_1": 1,
+      "strength_2": 1,
+      "crop": "center",
+      "combine_embeds": "average",
+      "force_offload": true,
+      "tiles": 0,
+      "ratio": 0.5,
+      "clip_vision": [
+        "238",
+        0
+      ],
+      "image_1": [
+        "291",
+        0
+      ]
+    }
+  },
+  "238": {
+    "class_type": "CLIPVisionLoader",
+    "inputs": {
+      "clip_name": "clip_vision_h.safetensors"
+    }
+  },
+  "245": {
+    "class_type": "INTConstant",
+    "_meta": {
+      "title": "Width"
+    },
+    "inputs": {
+      "value": 480
+    }
+  },
+  "246": {
+    "class_type": "INTConstant",
+    "_meta": {
+      "title": "Height"
+    },
+    "inputs": {
+      "value": 832
+    }
+  },
+  "270": {
+    "class_type": "INTConstant",
+    "_meta": {
+      "title": "Max frames"
+    },
+    "inputs": {
+      "value": 200
+    }
+  },
+  "281": {
+    "class_type": "ImageResizeKJv2",
+    "inputs": {
+      "width": [
+        "245",
+        0
+      ],
+      "height": [
+        "246",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "keep_proportion": "crop",
+      "pad_color": "0, 0, 0",
+      "crop_position": "center",
+      "divisible_by": 16,
+      "device": "cpu",
+      "per_batch": 0,
+      "image": [
+        "284",
+        0
+      ]
+    }
+  },
+  "284": {
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Presenter image"
+    },
+    "inputs": {
+      "image": "input_image.jpg"
+    }
+  },
+  "291": {
+    "class_type": "GetImageSizeAndCount",
+    "inputs": {
+      "image": [
+        "281",
+        0
+      ]
+    }
+  }
+}

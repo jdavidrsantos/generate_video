@@ -182,10 +182,133 @@ def load_workflow(workflow_path):
     with open(workflow_path, 'r') as file:
         return json.load(file)
 
+# ==========================================
+# LIP-SYNC (InfiniteTalk on Wan 2.1 I2V 480P)
+# A job that carries a voice line ("audio"/"audio_url") returns a talking
+# video of the image's person, mouth in sync with the audio. Same contract
+# as the public InfiniteTalk endpoint: image, audio, prompt, size.
+# ==========================================
+TALK_FPS = 25
+TALK_WORKFLOW = "/new_InfiniteTalk_api.json"
+
+
+def audio_seconds(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", path],
+            capture_output=True, text=True, timeout=30,
+        )
+        return float(out.stdout.strip())
+    except Exception:
+        try:
+            import librosa
+            return float(librosa.get_duration(path=path))
+        except Exception as e:
+            logger.warning(f"Could not read audio length: {e}")
+            return 0.0
+
+
+def talk_size(image_path, job_input):
+    """Explicit width/height win; otherwise "480p"/"720p" sets the long side
+    and the image's own aspect ratio is kept (multiples of 16)."""
+    if "width" in job_input and "height" in job_input:
+        return (to_nearest_multiple_of_16(job_input["width"]),
+                to_nearest_multiple_of_16(job_input["height"]))
+    long_side = 1280 if str(job_input.get("size", "480p")).lower() == "720p" else 832
+    try:
+        from PIL import Image
+        with Image.open(image_path) as im:
+            w, h = im.size
+    except Exception:
+        w, h = 9, 16
+    if h >= w:
+        return to_nearest_multiple_of_16(long_side * w / h), long_side
+    return long_side, to_nearest_multiple_of_16(long_side * h / w)
+
+
+def run_comfy(prompt):
+    ws_url = f"ws://{server_address}:8188/ws?clientId={client_id}"
+    http_url = f"http://{server_address}:8188/"
+    for attempt in range(180):
+        try:
+            urllib.request.urlopen(http_url, timeout=5)
+            break
+        except Exception:
+            if attempt == 179:
+                raise Exception("ComfyUI is not reachable.")
+            time.sleep(1)
+    ws = websocket.WebSocket()
+    for attempt in range(36):
+        try:
+            ws.connect(ws_url)
+            break
+        except Exception:
+            if attempt == 35:
+                raise Exception("ComfyUI websocket timed out (3 min).")
+            time.sleep(5)
+    try:
+        return get_videos(ws, prompt)
+    finally:
+        ws.close()
+
+
+def handle_talk(job_input, task_id):
+    image_url = job_input.get("image") or job_input.get("image_url")
+    audio_url = job_input.get("audio") or job_input.get("audio_url") or job_input.get("wav_url")
+    if image_url:
+        image_path = process_input(image_url, task_id, "talk_image.png", "url")
+    elif job_input.get("image_base64"):
+        image_path = process_input(job_input["image_base64"], task_id, "talk_image.png", "base64")
+    else:
+        return {"error": "Lip-sync needs an image."}
+    if audio_url:
+        ext = os.path.splitext(urllib.parse.urlparse(audio_url).path)[1] or ".mp3"
+        audio_path = process_input(audio_url, task_id, f"talk_audio{ext}", "url")
+    elif job_input.get("audio_base64"):
+        audio_path = process_input(job_input["audio_base64"], task_id, "talk_audio.mp3", "base64")
+    else:
+        return {"error": "Lip-sync needs an audio line."}
+
+    seconds = audio_seconds(audio_path)
+    # The audio embeds need frames for the whole line plus one motion window;
+    # the video is trimmed back to the audio when it is written.
+    max_frames = int(seconds * TALK_FPS) + 81 if seconds > 0 else 81
+    width, height = talk_size(image_path, job_input)
+    logger.info(f"Lip-sync: {seconds:.2f}s audio, {max_frames} frames, {width}x{height}")
+
+    prompt = load_workflow(TALK_WORKFLOW)
+    prompt["284"]["inputs"]["image"] = image_path
+    prompt["125"]["inputs"]["audio"] = audio_path
+    prompt["135"]["inputs"]["positive_prompt"] = job_input.get(
+        "prompt", "A person talking naturally to the camera.")
+    if job_input.get("negative_prompt"):
+        prompt["135"]["inputs"]["negative_prompt"] = job_input["negative_prompt"]
+    prompt["245"]["inputs"]["value"] = width
+    prompt["246"]["inputs"]["value"] = height
+    prompt["270"]["inputs"]["value"] = max_frames
+    prompt["128"]["inputs"]["seed"] = job_input.get("seed", 42)
+    prompt["128"]["inputs"]["steps"] = job_input.get("steps", 6)
+
+    videos = run_comfy(prompt)
+    if isinstance(videos, dict) and "error" in videos:
+        return videos
+    for node_id in videos:
+        for video in videos[node_id] or []:
+            if video.get("url"):
+                # "result" matches the public endpoint; "video" matches this worker.
+                return {"result": video["url"], "video": video}
+    return {"error": "Lip-sync produced no video."}
+# ==========================================
+
+
 def handler(job):
     job_input = job.get("input", {})
     logger.info(f"Received job input: {job_input}")
     task_id = f"task_{uuid.uuid4()}"
+
+    if any(job_input.get(k) for k in ("audio", "audio_url", "wav_url", "audio_base64")):
+        return handle_talk(job_input, task_id)
 
     image_path = None
     if "image_path" in job_input:

@@ -368,3 +368,24 @@ This project is based on the following original repository. All rights to the mo
 ## 📄 License
 
 The original Wan2.2 project follows its respective license. This template also adheres to that license.
+
+## 🗣️ Lip-sync (InfiniteTalk)
+
+A job that includes a voice line returns a talking video of the person in the
+image, mouth in sync with the audio (InfiniteTalk on Wan 2.1 I2V 480P, 25 fps,
+video trimmed to the audio). Jobs without audio use the Wan 2.2 path as before.
+
+```json
+{ "input": {
+    "image": "https://.../presenter.png",
+    "audio": "https://.../line.mp3",
+    "prompt": "A woman speaks enthusiastically to the camera.",
+    "size": "720p"
+} }
+```
+
+- `image` / `image_url` / `image_base64` and `audio` / `audio_url` / `audio_base64`.
+- `size`: `480p` (long side 832) or `720p` (long side 1280), keeping the image's
+  aspect ratio; or give `width` and `height`. Optional `seed`, `steps` (default 6).
+- Output: `{"result": "<video url>", "video": {"url": "<video url>"}}` — the same
+  `result` field as the public InfiniteTalk endpoint.
