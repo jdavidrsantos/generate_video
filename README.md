@@ -376,6 +376,8 @@ The original Wan2.2 project follows its respective license. This template also a
 
 ## 🗣️ Talking video (Wan 2.2 S2V)
 
+> Built from `Dockerfile.s2v` as its own RunPod endpoint (Dockerfile path `Dockerfile.s2v`). Both model sets in one image exceed RunPod's 30-minute build limit, so `Dockerfile` carries only the Wan 2.2 image-to-video models.
+
 A job that includes a voice line returns a video of the person in the image
 speaking it: lips in sync with the audio, plus natural head, face, hand and
 body motion directed by the prompt (Wan 2.2 S2V 14B, 4-step Lightning LoRA,
