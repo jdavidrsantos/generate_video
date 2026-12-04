@@ -282,6 +282,8 @@ def load_workflow(workflow_path):
 # ==========================================
 S2V_FPS = 16
 S2V_CHUNK = 77  # frames per S2V window (the model needs at least 73)
+# 4 steps (the Lightning minimum) leaves fast hands smeared; 8 keeps them sharp.
+S2V_STEPS = 8
 S2V_NEGATIVE = (
     "static, frozen, still picture, statue, mannequin, motionless, stiff body, "
     "blurred details, overexposed, low quality, worst quality, JPEG artifacts, "
@@ -451,7 +453,7 @@ def add_finishing(prompt, job_input):
                 "frames": frames,
                 "clear_cache_after_n_frames": 10,
                 "multiplier": 2,
-                "fast_mode": True,
+                "fast_mode": False,
                 "ensemble": True,
                 "scale_factor": 1.0,
                 "dtype": "float32",
@@ -471,7 +473,7 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
                      chunks, seed, steps, interpolate):
     """Wan 2.2 S2V graph (ComfyUI native nodes), following the official
     template: a first 77-frame window, then one Extend window per extra
-    77 frames of speech; 4-step Lightning LoRA, cfg 1."""
+    77 frames of speech; Lightning LoRA at S2V_STEPS steps, cfg 1."""
     p = {
         "1": {"class_type": "UNETLoader", "inputs": {
             "unet_name": "wan2.2_s2v_14B_fp8_scaled.safetensors", "weight_dtype": "default"}},
@@ -524,7 +526,7 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
     if interpolate and has_node("RIFE VFI"):
         p["24"] = {"class_type": "RIFE VFI", "inputs": {
             "ckpt_name": RIFE_CKPT, "frames": frames, "clear_cache_after_n_frames": 10,
-            "multiplier": 2, "fast_mode": True, "ensemble": True, "scale_factor": 1.0,
+            "multiplier": 2, "fast_mode": False, "ensemble": True, "scale_factor": 1.0,
             "dtype": "float32", "torch_compile": False, "batch_size": 1}}
         frames, fps = ["24", 0], S2V_FPS * 2
     # The voice line is muxed in and the video is cut to its length.
@@ -565,7 +567,7 @@ def handle_talk(job_input, task_id):
     prompt, fps = build_s2v_prompt(
         image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
         width, height, chunks, int(job_input.get("seed", 42)),
-        int(job_input.get("steps", 4)), flag(job_input, "interpolate"))
+        int(job_input.get("steps", S2V_STEPS)), flag(job_input, "interpolate"))
     logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), {width}x{height}, {fps} fps")
 
     videos = run_comfy(prompt)
