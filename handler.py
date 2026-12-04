@@ -9,6 +9,7 @@ import logging
 import urllib.request
 import urllib.parse
 import urllib.error
+import shutil
 import binascii
 import subprocess
 import time
@@ -19,6 +20,22 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 server_address = os.getenv('SERVER_ADDRESS', '127.0.0.1')
+# ComfyUI only loads input files from inside its input folder (path-traversal
+# protection), so every job keeps its downloads in a folder there.
+COMFY_INPUT = os.getenv('COMFY_INPUT_DIR', '/ComfyUI/input')
+
+
+def comfy_name(path):
+    """The name LoadImage/LoadAudio accept for a local file: its path relative
+    to ComfyUI's input folder (a file outside it is copied in first)."""
+    path = os.path.abspath(path)
+    root = os.path.abspath(COMFY_INPUT)
+    if os.path.commonpath([root, path]) != root:
+        os.makedirs(root, exist_ok=True)
+        copy = os.path.join(root, f"ext_{uuid.uuid4().hex[:12]}_{os.path.basename(path)}")
+        shutil.copyfile(path, copy)
+        path = copy
+    return os.path.relpath(path, root)
 client_id = str(uuid.uuid4())
 
 # ==========================================
@@ -281,14 +298,27 @@ def audio_seconds(path):
              "-of", "default=noprint_wrappers=1:nokey=1", path],
             capture_output=True, text=True, timeout=30,
         )
-        return float(out.stdout.strip())
+        if out.returncode == 0 and out.stdout.strip():
+            return float(out.stdout.strip())
     except Exception:
-        try:
-            import librosa
-            return float(librosa.get_duration(path=path))
-        except Exception as e:
-            logger.warning(f"Could not read audio length: {e}")
-            return 0.0
+        pass
+    # Fallbacks with libraries ComfyUI itself ships (PyAV, torchaudio).
+    try:
+        import av
+        with av.open(path) as container:
+            if container.duration:
+                return container.duration / 1_000_000
+            stream = container.streams.audio[0]
+            return float(stream.duration * stream.time_base)
+    except Exception:
+        pass
+    try:
+        import torchaudio
+        info = torchaudio.info(path)
+        return info.num_frames / info.sample_rate
+    except Exception as e:
+        logger.warning(f"Could not read audio length: {e}")
+        return 0.0
 
 
 def talk_size(image_path, job_input):
@@ -454,8 +484,8 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
         "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 0], "text": text}},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 0], "text": negative}},
         "7": {"class_type": "VAELoader", "inputs": {"vae_name": "wan_2.1_vae.safetensors"}},
-        "8": {"class_type": "LoadImage", "inputs": {"image": image_path}},
-        "9": {"class_type": "LoadAudio", "inputs": {"audio": audio_path}},
+        "8": {"class_type": "LoadImage", "inputs": {"image": comfy_name(image_path)}},
+        "9": {"class_type": "LoadAudio", "inputs": {"audio": comfy_name(audio_path)}},
         "10": {"class_type": "AudioEncoderLoader", "inputs": {
             "audio_encoder_name": "wav2vec2_large_english_fp16.safetensors"}},
         "11": {"class_type": "AudioEncoderEncode", "inputs": {"audio_encoder": ["10", 0], "audio": ["9", 0]}},
@@ -551,9 +581,17 @@ def handle_talk(job_input, task_id):
 
 
 def handler(job):
+    # Downloads live in ComfyUI's input folder for the job and are removed after.
+    task_dir = os.path.join(COMFY_INPUT, f"task_{uuid.uuid4()}")
+    try:
+        return run_job(job, task_dir)
+    finally:
+        shutil.rmtree(task_dir, ignore_errors=True)
+
+
+def run_job(job, task_id):
     job_input = job.get("input", {})
     logger.info(f"Received job input: {job_input}")
-    task_id = f"task_{uuid.uuid4()}"
 
     if any(job_input.get(k) for k in ("audio", "audio_url", "wav_url", "audio_base64")):
         return handle_talk(job_input, task_id)
@@ -591,7 +629,7 @@ def handler(job):
     length = job_input.get("length", 81)
     steps = job_input.get("steps", 10)
 
-    prompt["244"]["inputs"]["image"] = image_path
+    prompt["244"]["inputs"]["image"] = comfy_name(image_path)
     prompt["541"]["inputs"]["num_frames"] = length
     prompt["135"]["inputs"]["positive_prompt"] = job_input["prompt"]
     prompt["135"]["inputs"]["negative_prompt"] = job_input.get("negative_prompt", "bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards")
@@ -628,7 +666,7 @@ def handler(job):
         logger.info(f"Split Step set to: {split_step}")
 
     if end_image_path_local:
-        prompt["617"]["inputs"]["image"] = end_image_path_local
+        prompt["617"]["inputs"]["image"] = comfy_name(end_image_path_local)
     
     if lora_count > 0:
         high_lora_node_id = "279"
