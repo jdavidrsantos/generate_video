@@ -411,7 +411,7 @@ motion while staying anchored to the first frame. The result carries
 `frames` and `seconds` (81 frames, then 76 more per extra segment, at 16 fps
 before interpolation).
 
-`"upscale": 1080` (any job, including one-take films) runs SeedVR2 3B on the
+`"upscale": 1080` (any job: clips, one-take films and lip-sync clips) runs SeedVR2 3B on the
 frames before RIFE, so the shorter side becomes 1080 px.
 
 ## Building the image

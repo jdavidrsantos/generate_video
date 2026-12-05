@@ -531,7 +531,7 @@ def add_finishing(prompt, job_input):
 
 
 def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
-                     chunks, seed, steps, interpolate):
+                     chunks, seed, steps, interpolate, upscale_input=None):
     """Wan 2.2 S2V graph (ComfyUI native nodes), following the official
     template: a first 77-frame window, then one Extend window per extra
     77 frames of speech; Lightning LoRA at S2V_STEPS steps, cfg 1."""
@@ -584,6 +584,10 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
     p["22"] = {"class_type": "VAEDecode", "inputs": {"samples": ["21", 0], "vae": ["7", 0]}}
     p["23"] = {"class_type": "ImageFromBatch", "inputs": {"image": ["22", 0], "batch_index": 3, "length": 4096}}
     frames, fps = ["23", 0], S2V_FPS
+    # Full HD: the talking clip gets the same 1080p upscale as the others,
+    # so lips, teeth and eyes are as sharp as the rest of the film.
+    if upscale_input:
+        frames = add_upscale(p, frames, upscale_input)
     if interpolate and has_node("RIFE VFI"):
         p["24"] = {"class_type": "RIFE VFI", "inputs": {
             "ckpt_name": RIFE_CKPT, "frames": frames, "clear_cache_after_n_frames": 10,
@@ -628,7 +632,8 @@ def handle_talk(job_input, task_id):
     prompt, fps = build_s2v_prompt(
         image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
         width, height, chunks, int(job_input.get("seed", 42)),
-        int(job_input.get("steps", S2V_STEPS)), flag(job_input, "interpolate"))
+        int(job_input.get("steps", S2V_STEPS)), flag(job_input, "interpolate"),
+        job_input)
     logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), {width}x{height}, {fps} fps")
 
     videos = run_comfy(prompt)
