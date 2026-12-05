@@ -412,6 +412,11 @@ motion while staying anchored to the first frame. The result carries
 `frames` and `seconds` (81 frames, then 76 more per extra segment, at 16 fps
 before interpolation).
 
+Long takes slowly drift in color (a blue or purple cast, eye and skin colors
+shifting). Every segment is color-matched (MKL) to the first frame at
+strength `"color_match"` (default 0.7, env `SVI_COLOR_MATCH`; 0 turns it off),
+so real light changes still show.
+
 `"upscale": 1080` (any job: clips, one-take films and lip-sync clips) runs SeedVR2 3B on the
 frames before RIFE, so the shorter side becomes 1080 px.
 

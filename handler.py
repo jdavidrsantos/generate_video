@@ -845,11 +845,26 @@ SVI_MAX_SEGMENTS = int(os.getenv("SVI_MAX_SEGMENTS", "12"))
 SVI_LORA_HIGH = "SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors"
 SVI_LORA_LOW = "SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors"
 SVI_LORA_SLOT = 4  # the last LoRA slot; extra lora_pairs use slots 1-3
+SVI_COLOR_MATCH = float(os.getenv("SVI_COLOR_MATCH", "0.7"))
 
 
-def build_svi_prompt(base, segments, negative, seed, svi_strength, seg_frames=SVI_FRAMES):
+def svi_color_match(job_input):
+    """How strongly each segment's colors are pulled back to the take's first
+    frame (0 = off). Long takes slowly drift (a blue or purple cast, skin and
+    eye colors shifting); matching every segment to the anchor stops it. Below
+    1, so light that really changes (walking toward a window) still shows."""
+    try:
+        return min(max(float(job_input.get("color_match", SVI_COLOR_MATCH)), 0.0), 1.0)
+    except (TypeError, ValueError):
+        return SVI_COLOR_MATCH
+
+
+def build_svi_prompt(base, segments, negative, seed, svi_strength, seg_frames=SVI_FRAMES,
+                     color_match=0.0):
     """Turns the single-clip workflow into a chained SVI graph. Keeps the
-    loaders, LoRAs, start-image resize (171) and writer (131) of `base`."""
+    loaders, LoRAs, start-image resize (171) and writer (131) of `base`.
+    With color_match > 0 every decoded segment is color-matched (MKL) to the
+    resized first frame before the segments are joined."""
     p = {k: v for k, v in base.items() if k not in (
         "130", "135", "173", "193", "220", "498", "540", "541", "612")}
     p["279"]["inputs"][f"lora_{SVI_LORA_SLOT}"] = SVI_LORA_HIGH
@@ -864,7 +879,7 @@ def build_svi_prompt(base, segments, negative, seed, svi_strength, seg_frames=SV
     prev, frames = None, None
     for i, segment in enumerate(segments):
         n = 1000 + i * 10
-        text, embeds, hi, lo, dec, cut, join = (str(n + k) for k in range(7))
+        text, embeds, hi, lo, dec, cut, join, match = (str(n + k) for k in range(8))
         p[text] = {"class_type": "WanVideoTextEncode", "inputs": {
             "positive_prompt": segment, "negative_prompt": negative,
             "force_offload": True, "use_disk_cache": False, "device": "gpu",
@@ -883,11 +898,17 @@ def build_svi_prompt(base, segments, negative, seed, svi_strength, seg_frames=SV
         p[lo] = {"class_type": "WanVideoSampler", "inputs": lo_inputs}
         prev = [lo, 0]
         p[dec] = {"class_type": "WanVideoDecode", "inputs": {**decode, "samples": [lo, 0]}}
+        images = [dec, 0]
+        if color_match > 0:
+            p[match] = {"class_type": "ColorMatch", "inputs": {
+                "image_ref": ["171", 0], "image_target": [dec, 0], "method": "mkl",
+                "strength": color_match, "multithread": True}}
+            images = [match, 0]
         if frames is None:
-            frames = [dec, 0]
+            frames = images
             continue
         p[cut] = {"class_type": "ImageFromBatch", "inputs": {
-            "image": [dec, 0], "batch_index": SVI_OVERLAP, "length": 4096}}
+            "image": images, "batch_index": SVI_OVERLAP, "length": 4096}}
         p[join] = {"class_type": "ImageBatch", "inputs": {"image1": frames, "image2": [cut, 0]}}
         frames = [join, 0]
     p["131"]["inputs"]["images"] = frames
@@ -948,7 +969,8 @@ def handle_svi(job_input, task_id):
     seg_frames = svi_segment_frames(job_input)
     negative = job_input.get("negative_prompt") or base["135"]["inputs"]["negative_prompt"]
     prompt = build_svi_prompt(base, segments, negative, int(job_input.get("seed", 42)),
-                              float(job_input.get("svi_strength", 1.0)), seg_frames)
+                              float(job_input.get("svi_strength", 1.0)), seg_frames,
+                              svi_color_match(job_input))
     wait_for_comfy()
     frames = svi_frame_count(len(segments), seg_frames)
     if upscale_target(job_input):

@@ -11,9 +11,15 @@ FROM ${BASE}
 RUN rm -rf /ComfyUI/custom_nodes/ComfyUI-GGUF-FantasyTalking
 
 # PyTorch cu130 (and the packages compiled against it), see the script.
-# Skips itself when the base image already has it.
+# Opt-in (--build-arg TORCH_CU130=1): it compiles SageAttention for 1.5-2 h,
+# needs hosts with NVIDIA drivers >= 580 (restrict the endpoint's CUDA
+# versions to 13.0+), and only turns on ComfyUI's comfy_kitchen kernels, which
+# the WanVideoWrapper nodes mostly do not use. Measure it on its own before
+# making it the default. Skips itself when the base image already has it.
+ARG TORCH_CU130=0
 COPY install_torch_cu130.sh /tmp/install_torch_cu130.sh
-RUN if python -c "import torch,sys; sys.exit(0 if torch.version.cuda.startswith('13.') else 1)"; then \
+RUN if [ "$TORCH_CU130" != "1" ]; then echo "keeping the base image's PyTorch"; \
+    elif python -c "import torch,sys; sys.exit(0 if torch.version.cuda.startswith('13.') else 1)"; then \
         echo "torch already on CUDA 13"; else bash /tmp/install_torch_cu130.sh; fi && \
     rm /tmp/install_torch_cu130.sh
 
