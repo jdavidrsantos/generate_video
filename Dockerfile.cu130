@@ -1,0 +1,13 @@
+# PyTorch on CUDA 13 (cu130) on top of a published worker image, so ComfyUI's
+# comfy_kitchen CUDA kernels turn on. Only this layer is added: no model is
+# downloaded again. Compiling SageAttention takes 1.5-2 h on a laptop.
+#   docker build --platform linux/amd64 -f Dockerfile.cu130 \
+#     --build-arg BASE=jdavidrsantos/wan2:<tag> -t jdavidrsantos/wan2:<tag>-cu130 .
+# The image needs NVIDIA drivers >= 580: in the RunPod endpoint, allow only
+# CUDA 13.0 and up, or workers on older hosts get no GPU.
+ARG BASE=jdavidrsantos/wan2:v5-color-21a02b1
+FROM ${BASE}
+COPY install_torch_cu130.sh /tmp/install_torch_cu130.sh
+RUN if python -c "import torch,sys; sys.exit(0 if torch.version.cuda.startswith('13.') else 1)"; then \
+        echo "torch already on CUDA 13"; else bash /tmp/install_torch_cu130.sh; fi && \
+    rm /tmp/install_torch_cu130.sh
