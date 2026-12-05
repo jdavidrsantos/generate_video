@@ -846,6 +846,9 @@ SVI_LORA_HIGH = "SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors"
 SVI_LORA_LOW = "SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors"
 SVI_LORA_SLOT = 4  # the last LoRA slot; extra lora_pairs use slots 1-3
 SVI_COLOR_MATCH = float(os.getenv("SVI_COLOR_MATCH", "0.7"))
+# Lab mean/std transfer on the GPU (KJNodes ColorMatchV2). The CPU "mkl"
+# method took about 11 minutes for a 30-second take on the worker's few CPUs.
+SVI_COLOR_METHOD = os.getenv("SVI_COLOR_METHOD", "reinhard_lab_gpu")
 
 
 def svi_color_match(job_input):
@@ -863,7 +866,7 @@ def build_svi_prompt(base, segments, negative, seed, svi_strength, seg_frames=SV
                      color_match=0.0):
     """Turns the single-clip workflow into a chained SVI graph. Keeps the
     loaders, LoRAs, start-image resize (171) and writer (131) of `base`.
-    With color_match > 0 every decoded segment is color-matched (MKL) to the
+    With color_match > 0 every decoded segment is color-matched (Lab, GPU) to the
     resized first frame before the segments are joined."""
     p = {k: v for k, v in base.items() if k not in (
         "130", "135", "173", "193", "220", "498", "540", "541", "612")}
@@ -900,8 +903,8 @@ def build_svi_prompt(base, segments, negative, seed, svi_strength, seg_frames=SV
         p[dec] = {"class_type": "WanVideoDecode", "inputs": {**decode, "samples": [lo, 0]}}
         images = [dec, 0]
         if color_match > 0:
-            p[match] = {"class_type": "ColorMatch", "inputs": {
-                "image_ref": ["171", 0], "image_target": [dec, 0], "method": "mkl",
+            p[match] = {"class_type": "ColorMatchV2", "inputs": {
+                "image_target": [dec, 0], "image_ref": ["171", 0], "method": SVI_COLOR_METHOD,
                 "strength": color_match, "multithread": True}}
             images = [match, 0]
         if frames is None:

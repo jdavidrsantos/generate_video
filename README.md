@@ -413,7 +413,8 @@ motion while staying anchored to the first frame. The result carries
 before interpolation).
 
 Long takes slowly drift in color (a blue or purple cast, eye and skin colors
-shifting). Every segment is color-matched (MKL) to the first frame at
+shifting). Every segment is color-matched on the GPU (Lab mean and spread,
+KJNodes ColorMatchV2; env `SVI_COLOR_METHOD`) to the first frame at
 strength `"color_match"` (default 0.7, env `SVI_COLOR_MATCH`; 0 turns it off),
 so real light changes still show.
 

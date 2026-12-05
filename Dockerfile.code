@@ -1,0 +1,7 @@
+# Code-only update on top of a published worker image: copies the handler and
+# workflows, nothing else, so the new layer is a few KB and builds in seconds.
+#   docker build --platform linux/amd64 -f Dockerfile.code \
+#     --build-arg BASE=jdavidrsantos/wan2:<tag> -t jdavidrsantos/wan2:<new-tag> .
+ARG BASE=jdavidrsantos/wan2:v5-cu130-13425e1
+FROM ${BASE}
+COPY handler.py new_Wan22_api.json new_Wan22_flf2v_api.json entrypoint.sh /
