@@ -293,6 +293,24 @@ S2V_NEGATIVE = (
 )
 
 
+# Speech features S2V listens to. "english" is the encoder S2V was trained
+# with (XLSR-53, pretrained on 53 languages, fine-tuned on English);
+# "spanish" is the same XLSR-53 base fine-tuned on Spanish, for A/B tests
+# on Spanish narration. Job input "audio_encoder" picks one.
+S2V_AUDIO_ENCODERS = {
+    "english": "wav2vec2_large_english_fp16.safetensors",
+    "spanish": "wav2vec2_large_spanish_fp16.safetensors",
+}
+
+
+def s2v_audio_encoder(job_input):
+    name = str(job_input.get("audio_encoder") or "english").strip().lower()
+    file = S2V_AUDIO_ENCODERS.get(name, S2V_AUDIO_ENCODERS["english"])
+    if not os.path.exists(os.path.join("/ComfyUI/models/audio_encoders", file)):
+        return S2V_AUDIO_ENCODERS["english"]
+    return file
+
+
 def audio_seconds(path):
     try:
         out = subprocess.run(
@@ -531,7 +549,8 @@ def add_finishing(prompt, job_input):
 
 
 def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
-                     chunks, seed, steps, interpolate, upscale_input=None):
+                     chunks, seed, steps, interpolate, upscale_input=None,
+                     audio_encoder=S2V_AUDIO_ENCODERS["english"]):
     """Wan 2.2 S2V graph (ComfyUI native nodes), following the official
     template: a first 77-frame window, then one Extend window per extra
     77 frames of speech; Lightning LoRA at S2V_STEPS steps, cfg 1."""
@@ -550,7 +569,7 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
         "8": {"class_type": "LoadImage", "inputs": {"image": comfy_name(image_path)}},
         "9": {"class_type": "LoadAudio", "inputs": {"audio": comfy_name(audio_path)}},
         "10": {"class_type": "AudioEncoderLoader", "inputs": {
-            "audio_encoder_name": "wav2vec2_large_english_fp16.safetensors"}},
+            "audio_encoder_name": audio_encoder}},
         "11": {"class_type": "AudioEncoderEncode", "inputs": {"audio_encoder": ["10", 0], "audio": ["9", 0]}},
         "12": {"class_type": "WanSoundImageToVideo", "inputs": {
             "positive": ["5", 0], "negative": ["6", 0], "vae": ["7", 0],
@@ -633,7 +652,7 @@ def handle_talk(job_input, task_id):
         image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
         width, height, chunks, int(job_input.get("seed", 42)),
         int(job_input.get("steps", S2V_STEPS)), flag(job_input, "interpolate"),
-        job_input)
+        job_input, s2v_audio_encoder(job_input))
     logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), {width}x{height}, {fps} fps")
 
     videos = run_comfy(prompt)

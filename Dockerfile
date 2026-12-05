@@ -100,6 +100,13 @@ RUN wget -q https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Stabl
 RUN wget -q https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_3b_fp16.safetensors -O /ComfyUI/models/diffusion_models/seedvr2_3b_fp16.safetensors && \
     wget -q https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors -O /ComfyUI/models/vae/seedvr2_ema_vae_fp16.safetensors
 
+# Spanish speech features for lip-sync A/B tests (job input "audio_encoder":
+# "spanish"): XLSR-53 fine-tuned on Spanish, converted to ComfyUI's format.
+COPY convert_wav2vec2.py /convert_wav2vec2.py
+RUN wget -q https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-spanish/resolve/main/pytorch_model.bin -O /tmp/w2v_es.bin && \
+    python /convert_wav2vec2.py /tmp/w2v_es.bin /ComfyUI/models/audio_encoders/wav2vec2_large_spanish_fp16.safetensors && \
+    rm /tmp/w2v_es.bin
+
 COPY . .
 COPY extra_model_paths.yaml /ComfyUI/extra_model_paths.yaml
 RUN chmod +x /entrypoint.sh
