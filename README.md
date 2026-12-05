@@ -148,7 +148,8 @@ The `input` object must contain the following fields. Images can be input using 
 | `prompt` | `string` | Yes | - | Description text for the video to be generated |
 | `negative_prompt` | `string` | No | - | Negative prompt to exclude unwanted elements from the video |
 | `seed` | `integer` | No | `42` | Random seed for video generation |
-| `cfg` | `float` | No | `2.0` | CFG scale for generation |
+| `cfg` | `float` | No | `2.0` | CFG scale of the high-noise pass (its first step) |
+| `cfg_low` | `float` | No | `1.0` | CFG scale of the low-noise pass. The Lightning LoRAs are made for 1; above 1 every low-noise step runs the model twice |
 | `width` | `integer` | No | `480` | Width of the output video in pixels |
 | `height` | `integer` | No | `832` | Height of the output video in pixels |
 | `length` | `integer` | No | `81` | Length of the generated video |

@@ -3,8 +3,19 @@
 # Keep Dockerfile as the full recipe; use this when only models or code changed:
 #   docker build --platform linux/amd64 -f Dockerfile.update \
 #     --build-arg BASE=jdavidrsantos/wan2:<previous-tag> -t jdavidrsantos/wan2:<new-tag> .
-ARG BASE=jdavidrsantos/wan2:v3-quality-3e847ac
+ARG BASE=jdavidrsantos/wan2:v4-svi-eb3477c
 FROM ${BASE}
+
+# ComfyUI-GGUF-FantasyTalking no longer loads (SyntaxError at import) and no
+# workflow uses it.
+RUN rm -rf /ComfyUI/custom_nodes/ComfyUI-GGUF-FantasyTalking
+
+# PyTorch cu130 (and the packages compiled against it), see the script.
+# Skips itself when the base image already has it.
+COPY install_torch_cu130.sh /tmp/install_torch_cu130.sh
+RUN if python -c "import torch,sys; sys.exit(0 if torch.version.cuda.startswith('13.') else 1)"; then \
+        echo "torch already on CUDA 13"; else bash /tmp/install_torch_cu130.sh; fi && \
+    rm /tmp/install_torch_cu130.sh
 
 # Stable Video Infinity 2.0 Pro LoRAs (one-take films, "svi": true).
 RUN wget -q --tries=5 --retry-connrefused --waitretry=5 https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Stable-Video-Infinity/v2.0/SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors -O /ComfyUI/models/loras/SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors && \

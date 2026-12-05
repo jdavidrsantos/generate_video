@@ -428,6 +428,18 @@ def flag(job_input, key, default=True):
     return bool(value)
 
 
+def low_noise_cfg(job_input):
+    """CFG of the low-noise pass (sampler 540). `cfg` only drives the
+    high-noise pass, through its schedule (570), which applies it on the first
+    step alone. The Lightning LoRAs are distilled for cfg 1: any value above 1
+    runs the model twice per step, so the default 1 halves the low-noise time.
+    Send "cfg_low": 2 for the old behaviour."""
+    try:
+        return float(job_input.get("cfg_low", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+
+
 # ==========================================
 # 1080p UPSCALE (SeedVR2 3B, ComfyUI native nodes, per the official
 # "Upscale Video (SeedVR2 3B)" blueprint): a one-step video restorer that
@@ -922,7 +934,7 @@ def handle_svi(job_input, task_id):
     base["575"]["inputs"]["value"] = max(1, int(steps * 0.5))
     base["570"]["inputs"]["cfg_scale_start"] = cfg
     base["570"]["inputs"]["cfg_scale_end"] = cfg
-    base["540"]["inputs"]["cfg"] = cfg
+    base["540"]["inputs"]["cfg"] = low_noise_cfg(job_input)
     for i, pair in enumerate((job_input.get("lora_pairs") or [])[:SVI_LORA_SLOT - 1]):
         if pair.get("high"):
             base["279"]["inputs"][f"lora_{i + 1}"] = pair["high"]
@@ -1024,7 +1036,7 @@ def run_job(job, task_id):
     
     cfg_val = job_input.get("cfg", 2.0)
     if "540" in prompt:
-        prompt["540"]["inputs"]["cfg"] = cfg_val
+        prompt["540"]["inputs"]["cfg"] = low_noise_cfg(job_input)
     if "570" in prompt:
         prompt["570"]["inputs"]["cfg_scale_start"] = cfg_val
         prompt["570"]["inputs"]["cfg_scale_end"] = cfg_val

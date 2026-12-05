@@ -33,11 +33,6 @@ RUN cd /ComfyUI/custom_nodes && \
     pip install -r requirements.txt
     
 RUN cd /ComfyUI/custom_nodes && \
-    git clone https://github.com/kael558/ComfyUI-GGUF-FantasyTalking && \
-    cd ComfyUI-GGUF-FantasyTalking && \
-    pip install -r requirements.txt
-    
-RUN cd /ComfyUI/custom_nodes && \
     git clone https://github.com/orssorbit/ComfyUI-wanBlockswap
 
 RUN cd /ComfyUI/custom_nodes && \
@@ -62,6 +57,11 @@ RUN cd /ComfyUI/custom_nodes && \
     pip install -r /tmp/vfi-requirements.txt && \
     mkdir -p ckpts/rife && \
     wget -q https://huggingface.co/marduk191/rife/resolve/main/rife49.pth -O ckpts/rife/rife49.pth
+
+# PyTorch cu130 (and the packages compiled against it), see the script. After
+# the custom nodes, so no requirements.txt brings the cu128 build back.
+COPY install_torch_cu130.sh /tmp/install_torch_cu130.sh
+RUN bash /tmp/install_torch_cu130.sh && rm /tmp/install_torch_cu130.sh
 
 RUN wget -q https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/I2V/Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors -O /ComfyUI/models/diffusion_models/Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors
 RUN wget -q https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/I2V/Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors -O /ComfyUI/models/diffusion_models/Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors
