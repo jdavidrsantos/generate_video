@@ -1,0 +1,19 @@
+# Quick update on top of a published image: adds new models and the current
+# handler/workflows without rebuilding (or re-uploading) the ~95 GB base.
+# Keep Dockerfile as the full recipe; use this when only models or code changed:
+#   docker build --platform linux/amd64 -f Dockerfile.update \
+#     --build-arg BASE=jdavidrsantos/wan2:<previous-tag> -t jdavidrsantos/wan2:<new-tag> .
+ARG BASE=jdavidrsantos/wan2:v3-quality-3e847ac
+FROM ${BASE}
+
+# Stable Video Infinity 2.0 Pro LoRAs (one-take films, "svi": true).
+RUN wget -q https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Stable-Video-Infinity/v2.0/SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors -O /ComfyUI/models/loras/SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors && \
+    wget -q https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Stable-Video-Infinity/v2.0/SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors -O /ComfyUI/models/loras/SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors
+
+# SeedVR2 3B for the 1080p upscale ("upscale": 1080).
+RUN wget -q https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_3b_fp16.safetensors -O /ComfyUI/models/diffusion_models/seedvr2_3b_fp16.safetensors && \
+    wget -q https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors -O /ComfyUI/models/vae/seedvr2_ema_vae_fp16.safetensors
+
+COPY handler.py new_Wan22_api.json new_Wan22_flf2v_api.json entrypoint.sh /
+COPY extra_model_paths.yaml /ComfyUI/extra_model_paths.yaml
+RUN chmod +x /entrypoint.sh
