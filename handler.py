@@ -410,9 +410,68 @@ def flag(job_input, key, default=True):
     return bool(value)
 
 
+# ==========================================
+# 1080p UPSCALE (SeedVR2 3B, ComfyUI native nodes, per the official
+# "Upscale Video (SeedVR2 3B)" blueprint): a one-step video restorer that
+# adds real detail, run on the 16 fps frames before RIFE so it upscales
+# half the frames. The video is split into temporal chunks sized to the
+# free VRAM and crossfaded back; colours are matched to the input (LAB).
+# job_input "upscale": the target shorter side in pixels (e.g. 1080), or
+# true for 1080. Skipped when the nodes are missing.
+# ==========================================
+SEEDVR2_MODEL = os.getenv("SEEDVR2_MODEL", "seedvr2_3b_fp16.safetensors")
+SEEDVR2_VAE = "seedvr2_ema_vae_fp16.safetensors"
+
+
+def upscale_target(job_input):
+    value = job_input.get("upscale")
+    if value is True:
+        return 1080
+    try:
+        target = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return min(max(target, 0), 2160)
+
+
+def add_upscale(prompt, frames, job_input):
+    target = upscale_target(job_input)
+    if not target or not has_node("SeedVR2Conditioning"):
+        return frames
+    vae_tiles = {"tile_size": 512, "overlap": 128, "temporal_size": 64, "temporal_overlap": 8}
+    prompt.update({
+        "910": {"class_type": "ResizeImageMaskNode", "inputs": {
+            "input": frames, "resize_type": "scale shorter dimension",
+            "resize_type.shorter_size": target, "scale_method": "lanczos"}},
+        "911": {"class_type": "SeedVR2Preprocess", "inputs": {"resized_images": ["910", 0]}},
+        "912": {"class_type": "VAELoader", "inputs": {"vae_name": SEEDVR2_VAE}},
+        "913": {"class_type": "UNETLoader", "inputs": {"unet_name": SEEDVR2_MODEL, "weight_dtype": "default"}},
+        "914": {"class_type": "VAEEncodeTiled", "inputs": {
+            "pixels": ["911", 0], "vae": ["912", 0], **vae_tiles}},
+        "915": {"class_type": "SeedVR2TemporalChunk", "inputs": {
+            "latent": ["914", 0], "temporal_overlap": 2, "chunking_mode": "auto"}},
+        "916": {"class_type": "SeedVR2Conditioning", "inputs": {
+            "model": ["913", 0], "vae_conditioning": ["915", 0]}},
+        "917": {"class_type": "KSampler", "inputs": {
+            "model": ["913", 0], "positive": ["916", 0], "negative": ["916", 1],
+            "latent_image": ["915", 0], "seed": int(job_input.get("seed", 42)),
+            "steps": 1, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+            "denoise": 1.0}},
+        "918": {"class_type": "SeedVR2TemporalMerge", "inputs": {
+            "latents": ["917", 0], "temporal_overlap": ["915", 1]}},
+        "919": {"class_type": "VAEDecodeTiled", "inputs": {
+            "samples": ["918", 0], "vae": ["912", 0], **vae_tiles}},
+        "920": {"class_type": "SeedVR2PostProcessing", "inputs": {
+            "images": ["919", 0], "original_resized_images": ["910", 0],
+            "color_correction_method": "lab"}},
+    })
+    return ["920", 0]
+
+
 def add_finishing(prompt, job_input):
-    """Adds colour match, last-frame PNG and interpolation after the VAE
-    decode that feeds the video writer (node 131). Returns the output fps."""
+    """Adds colour match, last-frame PNG, 1080p upscale and interpolation
+    after the VAE decode that feeds the video writer (node 131). Returns the
+    output fps."""
     writer = prompt["131"]["inputs"]
     frames = writer["images"]
     fps = WAN_FPS
@@ -444,6 +503,8 @@ def add_finishing(prompt, job_input):
             "class_type": "SaveImage",
             "inputs": {"images": ["901", 0], "filename_prefix": "wan_last_frame"},
         }
+
+    frames = add_upscale(prompt, frames, job_input)
 
     if flag(job_input, "interpolate") and has_node("RIFE VFI"):
         prompt["903"] = {
@@ -582,6 +643,145 @@ def handle_talk(job_input, task_id):
 # ==========================================
 
 
+# ==========================================
+# ONE-TAKE FILM (Stable Video Infinity 2.0 Pro)
+# A whole uninterrupted shot rendered in ONE job: segment after segment of
+# 81 frames, each continuing the previous one's motion. Every segment is
+# conditioned on the anchor (the approved first frame, so the character
+# never drifts) plus the last latent of the segment before it (so motion
+# and camera carry on without a seam). Each later segment re-renders the
+# anchor frame and that motion latent first: those 5 frames are dropped.
+# Input: "svi": true, "image_url" (the first frame), "segments": [{"prompt"}]
+# (one per 5 s; "segment_frames" 81-121, default 81), plus the usual size, steps, cfg, seed, LoRAs and finishing
+# (color_match, upscale, interpolate).
+# ==========================================
+SVI_FRAMES = 81
+SVI_OVERLAP = 5  # anchor frame + one motion latent (4 frames)
+SVI_MAX_SEGMENTS = int(os.getenv("SVI_MAX_SEGMENTS", "12"))
+SVI_LORA_HIGH = "SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors"
+SVI_LORA_LOW = "SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors"
+SVI_LORA_SLOT = 4  # the last LoRA slot; extra lora_pairs use slots 1-3
+
+
+def build_svi_prompt(base, segments, negative, seed, svi_strength, seg_frames=SVI_FRAMES):
+    """Turns the single-clip workflow into a chained SVI graph. Keeps the
+    loaders, LoRAs, start-image resize (171) and writer (131) of `base`."""
+    p = {k: v for k, v in base.items() if k not in (
+        "130", "135", "173", "193", "220", "498", "540", "541", "612")}
+    p["279"]["inputs"][f"lora_{SVI_LORA_SLOT}"] = SVI_LORA_HIGH
+    p["279"]["inputs"][f"strength_{SVI_LORA_SLOT}"] = svi_strength
+    p["553"]["inputs"][f"lora_{SVI_LORA_SLOT}"] = SVI_LORA_LOW
+    p["553"]["inputs"][f"strength_{SVI_LORA_SLOT}"] = svi_strength
+    # The anchor: the resized first frame, VAE-encoded once.
+    p["700"] = {"class_type": "WanVideoEncode", "inputs": {
+        "vae": ["129", 0], "image": ["171", 0], "enable_vae_tiling": False,
+        "tile_x": 272, "tile_y": 272, "tile_stride_x": 144, "tile_stride_y": 128}}
+    high, low, decode = base["220"]["inputs"], base["540"]["inputs"], base["612"]["inputs"]
+    prev, frames = None, None
+    for i, segment in enumerate(segments):
+        n = 1000 + i * 10
+        text, embeds, hi, lo, dec, cut, join = (str(n + k) for k in range(7))
+        p[text] = {"class_type": "WanVideoTextEncode", "inputs": {
+            "positive_prompt": segment, "negative_prompt": negative,
+            "force_offload": True, "use_disk_cache": False, "device": "gpu",
+            "t5": ["136", 0]}}
+        embed_inputs = {"anchor_samples": ["700", 0], "num_frames": seg_frames,
+                        "motion_latent_count": 1}
+        if prev:
+            embed_inputs["prev_samples"] = prev
+        p[embeds] = {"class_type": "WanVideoSVIProEmbeds", "inputs": embed_inputs}
+        hi_inputs = {k: v for k, v in high.items() if k != "context_options"}
+        hi_inputs.update({"image_embeds": [embeds, 0], "text_embeds": [text, 0], "seed": seed + i})
+        p[hi] = {"class_type": "WanVideoSampler", "inputs": hi_inputs}
+        lo_inputs = {k: v for k, v in low.items() if k != "context_options"}
+        lo_inputs.update({"image_embeds": [embeds, 0], "text_embeds": [text, 0],
+                          "samples": [hi, 0], "seed": seed + i})
+        p[lo] = {"class_type": "WanVideoSampler", "inputs": lo_inputs}
+        prev = [lo, 0]
+        p[dec] = {"class_type": "WanVideoDecode", "inputs": {**decode, "samples": [lo, 0]}}
+        if frames is None:
+            frames = [dec, 0]
+            continue
+        p[cut] = {"class_type": "ImageFromBatch", "inputs": {
+            "image": [dec, 0], "batch_index": SVI_OVERLAP, "length": 4096}}
+        p[join] = {"class_type": "ImageBatch", "inputs": {"image1": frames, "image2": [cut, 0]}}
+        frames = [join, 0]
+    p["131"]["inputs"]["images"] = frames
+    return p
+
+
+def svi_frame_count(segments, seg_frames=SVI_FRAMES):
+    return seg_frames + (seg_frames - SVI_OVERLAP) * max(0, segments - 1)
+
+
+def svi_segment_frames(job_input):
+    """Frames per segment: 4n+1 between 81 (what SVI was trained on) and 121."""
+    try:
+        n = int(job_input.get("segment_frames", SVI_FRAMES))
+    except (TypeError, ValueError):
+        n = SVI_FRAMES
+    n = min(max(n, SVI_FRAMES), 121)
+    return n - (n - 1) % 4
+
+
+def handle_svi(job_input, task_id):
+    raw = job_input.get("segments") or []
+    segments = [str((s.get("prompt") if isinstance(s, dict) else s) or "").strip() for s in raw]
+    segments = [s for s in segments if s][:SVI_MAX_SEGMENTS]
+    if not segments:
+        return {"error": "A one-take film needs at least one segment prompt."}
+    # The film is one video: no last-frame PNG unless asked for.
+    job_input = {"last_frame": False, **job_input}
+    image_url = job_input.get("image_url") or job_input.get("image")
+    if image_url:
+        image_path = process_input(image_url, task_id, "svi_anchor.png", "url")
+    elif job_input.get("image_base64"):
+        image_path = process_input(job_input["image_base64"], task_id, "svi_anchor.png", "base64")
+    else:
+        return {"error": "A one-take film needs its first frame."}
+
+    base = load_workflow("/new_Wan22_api.json")
+    steps = int(job_input.get("steps", 10))
+    cfg = job_input.get("cfg", 2.0)
+    base["244"]["inputs"]["image"] = comfy_name(image_path)
+    base["235"]["inputs"]["value"] = to_nearest_multiple_of_16(job_input.get("width", 480))
+    base["236"]["inputs"]["value"] = to_nearest_multiple_of_16(job_input.get("height", 832))
+    base["569"]["inputs"]["value"] = steps
+    base["575"]["inputs"]["value"] = max(1, int(steps * 0.5))
+    base["570"]["inputs"]["cfg_scale_start"] = cfg
+    base["570"]["inputs"]["cfg_scale_end"] = cfg
+    base["540"]["inputs"]["cfg"] = cfg
+    for i, pair in enumerate((job_input.get("lora_pairs") or [])[:SVI_LORA_SLOT - 1]):
+        if pair.get("high"):
+            base["279"]["inputs"][f"lora_{i + 1}"] = pair["high"]
+            base["279"]["inputs"][f"strength_{i + 1}"] = pair.get("high_weight", 1.0)
+        if pair.get("low"):
+            base["553"]["inputs"][f"lora_{i + 1}"] = pair["low"]
+            base["553"]["inputs"][f"strength_{i + 1}"] = pair.get("low_weight", 1.0)
+    if job_input.get("lightning_high_weight") is not None:
+        base["279"]["inputs"]["strength_0"] = float(job_input["lightning_high_weight"])
+
+    seg_frames = svi_segment_frames(job_input)
+    negative = job_input.get("negative_prompt") or base["135"]["inputs"]["negative_prompt"]
+    prompt = build_svi_prompt(base, segments, negative, int(job_input.get("seed", 42)),
+                              float(job_input.get("svi_strength", 1.0)), seg_frames)
+    wait_for_comfy()
+    fps = add_finishing(prompt, job_input)
+    frames = svi_frame_count(len(segments), seg_frames)
+    logger.info(f"SVI one-take: {len(segments)} segment(s), {frames} frames at 16 fps, output {fps} fps, "
+                f"upscale {upscale_target(job_input) or 'off'}")
+
+    videos = run_comfy(prompt)
+    if isinstance(videos, dict) and "error" in videos:
+        return videos
+    for node_id in videos:
+        for item in videos[node_id] or []:
+            if item.get("url"):
+                return {"video": item, "fps": fps, "frames": frames,
+                        "seconds": round(frames / WAN_FPS, 3), "segments": len(segments)}
+    return {"error": "The one-take film produced no video."}
+
+
 def handler(job):
     # Downloads live in ComfyUI's input folder for the job and are removed after.
     task_dir = os.path.join(COMFY_INPUT, f"task_{uuid.uuid4()}")
@@ -597,6 +797,8 @@ def run_job(job, task_id):
 
     if any(job_input.get(k) for k in ("audio", "audio_url", "wav_url", "audio_base64")):
         return handle_talk(job_input, task_id)
+    if flag(job_input, "svi", False):
+        return handle_svi(job_input, task_id)
 
     image_path = None
     if "image_path" in job_input:

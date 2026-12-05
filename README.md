@@ -402,9 +402,21 @@ Wan 2.2 image-to-video path as before.
   `result` matches the public InfiniteTalk endpoint's contract.
 
 
+## One-take films (SVI 2.0 Pro) and 1080p upscale
+
+`"svi": true` renders a whole uninterrupted shot in one job with Stable Video
+Infinity 2.0 Pro: `"image_url"` is the first frame and `"segments"` holds one
+`{"prompt": ...}` per 5 seconds. Every segment continues the previous one's
+motion while staying anchored to the first frame. The result carries
+`frames` and `seconds` (81 frames, then 76 more per extra segment, at 16 fps
+before interpolation).
+
+`"upscale": 1080` (any job, including one-take films) runs SeedVR2 3B on the
+frames before RIFE, so the shorter side becomes 1080 px.
+
 ## Building the image
 
-The image carries both Wan 2.2 image-to-video and Wan 2.2 S2V (~70 GB of
+The image carries both Wan 2.2 image-to-video and Wan 2.2 S2V (~80 GB of
 models), which is more than RunPod's 30-minute GitHub build can produce.
 Build it with Docker and push it to Docker Hub, then point the endpoint at
 the tag:
