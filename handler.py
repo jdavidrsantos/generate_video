@@ -214,7 +214,7 @@ def get_history(prompt_id):
     with urllib.request.urlopen(url) as response:
         return json.loads(response.read())
 
-def get_videos(ws, prompt):
+def get_videos(ws, prompt, upload=True):
     prompt_id = queue_prompt(prompt)['prompt_id']
     output_videos = {}
     while True:
@@ -242,7 +242,7 @@ def get_videos(ws, prompt):
             for video in node_output['gifs']:
                 video_path = video['fullpath']
                 logger.info(f"Video generado localmente en: {video_path}")
-                if USE_S3:
+                if USE_S3 and upload:
                     try:
                         url = upload_to_s3(video_path)
                         videos_output.append({"url": url})
@@ -373,7 +373,7 @@ def wait_for_comfy():
             time.sleep(1)
 
 
-def run_comfy(prompt):
+def run_comfy(prompt, upload=True):
     ws_url = f"ws://{server_address}:8188/ws?clientId={client_id}"
     wait_for_comfy()
     ws = websocket.WebSocket()
@@ -386,7 +386,7 @@ def run_comfy(prompt):
                 raise Exception("ComfyUI websocket timed out (3 min).")
             time.sleep(5)
     try:
-        return get_videos(ws, prompt)
+        return get_videos(ws, prompt, upload)
     finally:
         ws.close()
 
@@ -484,6 +484,143 @@ def add_upscale(prompt, frames, job_input):
             "color_correction_method": "lab"}},
     })
     return ["920", 0]
+
+
+# ==========================================
+# PHASED 1080p FINISHING. Upscaling a whole film in the same run that made
+# it ran out of RAM (the video models, every decoded segment and the 1080p
+# frames at once). So an upscaled job runs in phases:
+#   1. the video is made as usual, but saved near-lossless at 16 fps;
+#   2. ComfyUI unloads the video models and clears its cache;
+#   3. the film is upscaled (and interpolated) in chunks of 5 s, each read
+#      from the saved file with a little context before it, so no chunk
+#      starts cold; RIFE gets the next chunk's first frame, so the joins
+#      interpolate like the rest;
+#   4. ffmpeg joins the chunks (stream copy) and adds the audio back.
+# ==========================================
+UPSCALE_CHUNK = 80      # frames per chunk (5 s at 16 fps)
+UPSCALE_CONTEXT = 8     # frames upscaled before a chunk, then dropped
+PHASE_CRF = 12          # near-lossless for files that are processed again
+
+
+def phase_one_input(job_input):
+    """Finishing for the first phase: colour match only."""
+    return {**job_input, "upscale": 0, "interpolate": False, "last_frame": False}
+
+
+def free_comfy():
+    """Unloads every model and clears ComfyUI's cache (applied between runs)."""
+    try:
+        request = urllib.request.Request(
+            f"http://{server_address}:8188/free",
+            data=json.dumps({"unload_models": True, "free_memory": True}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(request, timeout=10).read()
+    except Exception as e:
+        logger.warning(f"Could not ask ComfyUI to free memory: {e}")
+    time.sleep(8)
+
+
+def count_frames(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+         "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path],
+        capture_output=True, text=True, timeout=300)
+    return int(out.stdout.strip().split(",")[0])
+
+
+def first_video_path(videos):
+    paths = [item["path"] for items in videos.values() for item in (items or []) if item.get("path")]
+    with_audio = [p for p in paths if p.endswith("-audio.mp4")]
+    return (with_audio or paths or [None])[0]
+
+
+def upscale_chunk_prompt(path, start, count, total, job_input, interpolate):
+    """One chunk: frames [start, start + count) of the 16 fps file, upscaled
+    and (optionally) interpolated, written near-lossless."""
+    context = min(UPSCALE_CONTEXT, start)
+    tail = 1 if interpolate and start + count < total else 0
+    p = {"1": {"class_type": "VHS_LoadVideoPath", "inputs": {
+        "video": path, "force_rate": 0, "custom_width": 0, "custom_height": 0,
+        "frame_load_cap": context + count + tail, "skip_first_frames": start - context,
+        "select_every_nth": 1}}}
+    frames = add_upscale(p, ["1", 0], job_input)
+    if context:
+        p["2"] = {"class_type": "ImageFromBatch", "inputs": {
+            "image": frames, "batch_index": context, "length": 4096}}
+        frames = ["2", 0]
+    fps = WAN_FPS
+    if interpolate and has_node("RIFE VFI"):
+        p["3"] = {"class_type": "RIFE VFI", "inputs": {
+            "ckpt_name": RIFE_CKPT, "frames": frames, "clear_cache_after_n_frames": 10,
+            "multiplier": 2, "fast_mode": False, "ensemble": True, "scale_factor": 1.0,
+            "dtype": "float32", "torch_compile": False, "batch_size": 1}}
+        frames, fps = ["3", 0], WAN_FPS * 2
+        if tail:
+            # count + 1 frames in -> 2 * count + 1 out; the last one is the
+            # next chunk's first frame.
+            p["4"] = {"class_type": "ImageFromBatch", "inputs": {
+                "image": frames, "batch_index": 0, "length": 2 * count}}
+            frames = ["4", 0]
+    p["5"] = {"class_type": "VHS_VideoCombine", "inputs": {
+        "images": frames, "frame_rate": fps, "loop_count": 0, "filename_prefix": "upscaled",
+        "format": "video/h264-mp4", "pix_fmt": "yuv420p", "crf": PHASE_CRF,
+        "save_metadata": False, "trim_to_audio": False, "pingpong": False, "save_output": True}}
+    return p, fps
+
+
+def finish_upscaled(video_path, job_input, interpolate, with_audio=False):
+    """Phases 2-4 for a saved 16 fps video. Returns (url, fps, frames) or an
+    {"error"} dict."""
+    total = count_frames(video_path)
+    free_comfy()
+    pieces, fps = [], WAN_FPS
+    for start in range(0, total, UPSCALE_CHUNK):
+        count = min(UPSCALE_CHUNK, total - start)
+        prompt, fps = upscale_chunk_prompt(video_path, start, count, total, job_input, interpolate)
+        videos = run_comfy(prompt, upload=False)
+        if isinstance(videos, dict) and "error" in videos:
+            return videos
+        piece = first_video_path(videos)
+        if not piece:
+            return {"error": "An upscaled chunk produced no video."}
+        pieces.append(piece)
+        logger.info(f"Upscaled frames {start}-{start + count - 1} of {total}")
+    work = f"/tmp/finish_{uuid.uuid4().hex[:12]}"
+    os.makedirs(work, exist_ok=True)
+    listing = os.path.join(work, "pieces.txt")
+    with open(listing, "w") as f:
+        f.writelines(f"file '{p}'\n" for p in pieces)
+    final = os.path.join(work, "final.mp4")
+    command = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listing]
+    if with_audio:
+        command += ["-i", video_path, "-map", "0:v", "-map", "1:a?", "-c:a", "aac", "-b:a", "192k", "-shortest"]
+    command += ["-c:v", "copy", "-movflags", "+faststart", final]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=900)
+    if result.returncode != 0:
+        return {"error": f"Joining the upscaled chunks failed: {result.stderr[-500:]}"}
+    try:
+        url = upload_to_s3(final)
+    finally:
+        for file in pieces + [video_path, listing, final]:
+            try:
+                os.remove(file)
+            except OSError:
+                pass
+    return url, fps, total
+
+
+def run_phased(prompt, writer_id, job_input, with_audio=False):
+    """Runs phase 1 (prompt already set up without upscale/RIFE) and the
+    chunked finishing. Returns (url, fps, frames) or an {"error"} dict."""
+    prompt[writer_id]["inputs"]["crf"] = PHASE_CRF
+    videos = run_comfy(prompt, upload=False)
+    if isinstance(videos, dict) and "error" in videos:
+        return videos
+    path = first_video_path(videos)
+    if not path:
+        return {"error": "The video produced no file to upscale."}
+    return finish_upscaled(path, job_input, flag(job_input, "interpolate"), with_audio)
 
 
 def add_finishing(prompt, job_input):
@@ -648,6 +785,17 @@ def handle_talk(job_input, task_id):
         "The person speaks directly to the camera with natural, expressive lip "
         "movement, lively facial expressions, small head nods and natural hand gestures.")
     wait_for_comfy()
+    if upscale_target(job_input):
+        prompt, _ = build_s2v_prompt(
+            image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
+            width, height, chunks, int(job_input.get("seed", 42)),
+            int(job_input.get("steps", S2V_STEPS)), False, None, s2v_audio_encoder(job_input))
+        logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), phased 1080p")
+        done = run_phased(prompt, "30", job_input, with_audio=True)
+        if isinstance(done, dict):
+            return done
+        url, fps, _ = done
+        return {"result": url, "video": {"url": url}, "fps": fps}
     prompt, fps = build_s2v_prompt(
         image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
         width, height, chunks, int(job_input.get("seed", 42)),
@@ -790,8 +938,17 @@ def handle_svi(job_input, task_id):
     prompt = build_svi_prompt(base, segments, negative, int(job_input.get("seed", 42)),
                               float(job_input.get("svi_strength", 1.0)), seg_frames)
     wait_for_comfy()
-    fps = add_finishing(prompt, job_input)
     frames = svi_frame_count(len(segments), seg_frames)
+    if upscale_target(job_input):
+        add_finishing(prompt, phase_one_input(job_input))
+        logger.info(f"SVI one-take: {len(segments)} segment(s), {frames} frames, phased 1080p")
+        done = run_phased(prompt, "131", job_input)
+        if isinstance(done, dict):
+            return done
+        url, fps, frames = done
+        return {"video": {"url": url}, "fps": fps, "frames": frames,
+                "seconds": round(frames / WAN_FPS, 3), "segments": len(segments)}
+    fps = add_finishing(prompt, job_input)
     logger.info(f"SVI one-take: {len(segments)} segment(s), {frames} frames at 16 fps, output {fps} fps, "
                 f"upscale {upscale_target(job_input) or 'off'}")
 
@@ -914,6 +1071,13 @@ def run_job(job, task_id):
 
     # Finishing needs ComfyUI up to know which custom nodes are installed.
     wait_for_comfy()
+    if upscale_target(job_input):
+        add_finishing(prompt, phase_one_input(job_input))
+        done = run_phased(prompt, "131", job_input)
+        if isinstance(done, dict):
+            return done
+        url, fps, _ = done
+        return {"video": {"url": url}, "fps": fps}
     fps = add_finishing(prompt, job_input)
     logger.info(f"Finishing: output at {fps} fps, nodes {[k for k in ('900', '902', '903') if k in prompt]}")
 
