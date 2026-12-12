@@ -1000,11 +1000,31 @@ def handle_svi(job_input, task_id):
     return {"error": "The one-take film produced no video."}
 
 
+COMFY_LOST = ("Connection to remote host was lost", "ComfyUI is not reachable",
+              "ComfyUI websocket timed out", "Connection refused")
+
+
+def comfy_lost(error):
+    text = f"{type(error).__name__}: {error}"
+    return isinstance(error, websocket.WebSocketConnectionClosedException) or \
+        any(mark in text for mark in COMFY_LOST)
+
+
 def handler(job):
     # Downloads live in ComfyUI's input folder for the job and are removed after.
     task_dir = os.path.join(COMFY_INPUT, f"task_{uuid.uuid4()}")
     try:
         return run_job(job, task_dir)
+    except Exception as error:
+        if not comfy_lost(error):
+            raise
+        # ComfyUI died under this job (e.g. out of memory). The worker stays
+        # up without it and would fail every job it is given after this one
+        # (2026-12-12: a one-take crash, then every fallback clip failed with
+        # "ComfyUI is not reachable"). Fail this job and have RunPod replace
+        # the worker.
+        logger.error(f"ComfyUI was lost ({error}); refreshing the worker.")
+        return {"error": f"ComfyUI was lost: {error}", "refresh_worker": True}
     finally:
         shutil.rmtree(task_dir, ignore_errors=True)
 
