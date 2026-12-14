@@ -250,15 +250,29 @@ class Api(BaseHTTPRequestHandler):
         self.reply(404, {"error": "not found"})
 
 
+def boot():
+    """ComfyUI and the handler load in the background: the API answers
+    (and queues jobs) from the first second, so the pod looks alive."""
+    try:
+        if os.getenv("SKIP_COMFY") != "1":
+            start_comfy()
+        handler = load_handler()
+    except BaseException:
+        traceback.print_exc()
+        log("could not load the handler; exiting so the pod restarts")
+        os._exit(1)
+    log("handler loaded; running jobs")
+    run_jobs(handler)
+
+
 def main():
+    log("pod_server starting")
     if not TOKEN:
         log("WARNING: POD_TOKEN is not set; every job call will be refused")
-    if os.getenv("SKIP_COMFY") != "1":
-        start_comfy()
-    handler = load_handler()
-    threading.Thread(target=run_jobs, args=(handler,), daemon=True).start()
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Api)
+    threading.Thread(target=boot, daemon=True).start()
     log(f"listening on 0.0.0.0:{PORT}")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Api).serve_forever()
+    server.serve_forever()
 
 
 if __name__ == "__main__":
