@@ -792,7 +792,7 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
 
 # How much of the animated clip is redrawn to make it talk: low keeps the clip
 # and barely opens the mouth, 1 ignores it (the old picture-only result).
-TALK_DENOISE = float(os.getenv("TALK_DENOISE", "0.4"))
+TALK_DENOISE = float(os.getenv("TALK_DENOISE", "0.8"))
 
 
 def talk_window_length(seconds):
