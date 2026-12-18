@@ -1,12 +1,13 @@
-# syntax=docker/dockerfile:1
 # Code-only update on top of a published worker image: copies the handler and
 # workflows, nothing else, so the new layer is a few KB and builds in seconds.
-# Every step is a COPY --link, so BuildKit pushes without downloading the
-# 95 GB base (needs a docker-container builder: docker buildx create --use):
-#   docker buildx build --platform linux/amd64 -f Dockerfile.code --push \
+#   docker build --platform linux/amd64 -f Dockerfile.code \
 #     --build-arg BASE=jdavidrsantos/wan2:<tag> -t jdavidrsantos/wan2:<new-tag> .
+# Docker downloads the 95 GB base for this. Without it, crane adds the same
+# layer straight in the registry (tar of these four files at /, entrypoint.sh
+# with mode 755):
+#   crane append --platform linux/amd64 -b <base> -f layer.tar -t <new-tag>
 ARG BASE=jdavidrsantos/wan2:v5-cu130-13425e1
 FROM ${BASE}
-COPY --link handler.py new_Wan22_api.json new_Wan22_flf2v_api.json /
-# Without the executable bit the worker never starts.
-COPY --link --chmod=755 entrypoint.sh /
+COPY handler.py new_Wan22_api.json new_Wan22_flf2v_api.json entrypoint.sh /
+# COPY keeps the file mode from the checkout: without this the worker never starts.
+RUN chmod +x /entrypoint.sh
