@@ -699,10 +699,16 @@ def add_finishing(prompt, job_input):
 
 def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
                      chunks, seed, steps, interpolate, upscale_input=None,
-                     audio_encoder=S2V_AUDIO_ENCODERS["english"]):
+                     audio_encoder=S2V_AUDIO_ENCODERS["english"],
+                     driver=None):
     """Wan 2.2 S2V graph (ComfyUI native nodes), following the official
     template: a first 77-frame window, then one Extend window per extra
-    77 frames of speech; Lightning LoRA at S2V_STEPS steps, cfg 1."""
+    77 frames of speech; Lightning LoRA at S2V_STEPS steps, cfg 1.
+
+    `driver` = {"path", "length", "denoise"} talks over an animated clip of
+    the same picture: sampling starts from that clip instead of pure noise,
+    so its body and camera motion stay and the voice moves the mouth. One
+    window only."""
     p = {
         "1": {"class_type": "UNETLoader", "inputs": {
             "unet_name": "wan2.2_s2v_14B_fp8_scaled.safetensors", "weight_dtype": "default"}},
@@ -729,6 +735,19 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
             "latent_image": ["12", 2], "seed": seed, "steps": steps, "cfg": 1.0,
             "sampler_name": "uni_pc", "scheduler": "simple", "denoise": 1.0}},
     }
+    if driver:
+        p["40"] = {"class_type": "VHS_LoadVideoPath", "inputs": {
+            "video": driver["path"], "force_rate": S2V_FPS, "custom_width": 0,
+            "custom_height": 0, "frame_load_cap": driver["length"],
+            "skip_first_frames": 0, "select_every_nth": 1}}
+        p["41"] = {"class_type": "ImageScale", "inputs": {
+            "image": ["40", 0], "upscale_method": "lanczos",
+            "width": width, "height": height, "crop": "center"}}
+        p["42"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["41", 0], "vae": ["7", 0]}}
+        p["12"]["inputs"]["length"] = driver["length"]
+        p["13"]["inputs"]["latent_image"] = ["42", 0]
+        p["13"]["inputs"]["denoise"] = driver["denoise"]
+        chunks = 1
     latent = ["13", 0]
     node = 100
     for _ in range(max(0, chunks - 1)):
@@ -771,6 +790,40 @@ def build_s2v_prompt(image_path, audio_path, text, negative, width, height,
     return p, fps
 
 
+# How much of the animated clip is redrawn to make it talk: low keeps the clip
+# and barely opens the mouth, 1 ignores it (the old picture-only result).
+TALK_DENOISE = float(os.getenv("TALK_DENOISE", "0.4"))
+
+
+def talk_window_length(seconds):
+    """Frames (4k + 1) of a single window that cover `seconds`. The decode
+    below yields 4T - 2 frames for T latents (see the template fix)."""
+    wanted = max(1, int(-(-seconds * S2V_FPS // 1)))
+    latents = -(-(wanted + 2) // 4)
+    return max(S2V_CHUNK, (latents - 1) * 4 + 1)
+
+
+def talk_driver(job_input, task_id, seconds):
+    """The animated clip a talking job starts from, or None to speak from
+    the picture alone: no clip sent, unreadable, or shorter than the line."""
+    url = job_input.get("video") or job_input.get("video_url")
+    if not url or seconds <= 0:
+        return None
+    try:
+        path = process_input(url, task_id, "talk_driver.mp4", "url")
+        length = talk_window_length(seconds)
+        available = round(audio_seconds(path) * S2V_FPS)
+        if available < length:
+            logger.warning(f"Driver clip has {available} frames, the line needs {length}; "
+                           "talking from the picture.")
+            return None
+        denoise = float(job_input.get("denoise", TALK_DENOISE))
+        return {"path": path, "length": length, "denoise": min(1.0, max(0.05, denoise))}
+    except Exception as error:
+        logger.warning(f"Driver clip not usable ({error}); talking from the picture.")
+        return None
+
+
 def handle_talk(job_input, task_id):
     image_url = job_input.get("image") or job_input.get("image_url")
     audio_url = job_input.get("audio") or job_input.get("audio_url") or job_input.get("wav_url")
@@ -797,23 +850,25 @@ def handle_talk(job_input, task_id):
         "The person speaks directly to the camera with natural, expressive lip "
         "movement, lively facial expressions, small head nods and natural hand gestures.")
     wait_for_comfy()
+    driver = talk_driver(job_input, task_id, seconds)
     if upscale_target(job_input):
         prompt, _ = build_s2v_prompt(
             image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
             width, height, chunks, int(job_input.get("seed", 42)),
-            int(job_input.get("steps", S2V_STEPS)), False, None, s2v_audio_encoder(job_input))
+            int(job_input.get("steps", S2V_STEPS)), False, None, s2v_audio_encoder(job_input), driver)
         logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), phased 1080p")
         done = run_phased(prompt, "30", job_input, with_audio=True)
         if isinstance(done, dict):
             return done
         url, fps, _ = done
-        return {"result": url, "video": {"url": url}, "fps": fps}
+        return {"result": url, "video": {"url": url}, "fps": fps, "over_video": bool(driver)}
     prompt, fps = build_s2v_prompt(
         image_path, audio_path, text, job_input.get("negative_prompt") or S2V_NEGATIVE,
         width, height, chunks, int(job_input.get("seed", 42)),
         int(job_input.get("steps", S2V_STEPS)), flag(job_input, "interpolate"),
-        job_input, s2v_audio_encoder(job_input))
-    logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), {width}x{height}, {fps} fps")
+        job_input, s2v_audio_encoder(job_input), driver)
+    logger.info(f"S2V talk: {seconds:.2f}s audio, {chunks} window(s), {width}x{height}, {fps} fps, "
+                f"driver {driver}")
 
     videos = run_comfy(prompt)
     if isinstance(videos, dict) and "error" in videos:
@@ -822,7 +877,8 @@ def handle_talk(job_input, task_id):
         for video in videos[node_id] or []:
             if video.get("url"):
                 # "result" matches the public endpoint; "video" matches this worker.
-                return {"result": video["url"], "video": video, "fps": fps}
+                return {"result": video["url"], "video": video, "fps": fps,
+                        "over_video": bool(driver)}
     return {"error": "Lip-sync produced no video."}
 # ==========================================
 
