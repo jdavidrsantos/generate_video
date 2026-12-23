@@ -1,0 +1,39 @@
+{
+  "width": 1280,
+  "height": 720,
+  "scenes": [
+    {
+      "id": "pelea",
+      "fight": true,
+      "seed": 101,
+      "image": "pelea.jpg",
+      "prompt": "The man in the red t-shirt steps in and throws a fast right punch at the man in the grey hoodie, who ducks under it and answers with a hard punch to the body that drives him one step back. Camera: tracks sideways with the two fighters."
+    },
+    {
+      "id": "patada",
+      "fight": true,
+      "seed": 102,
+      "image": "patada.jpg",
+      "prompt": "The woman in the white top pulls her leg back, plants her foot, spins around and lands a second kick on the raised forearms of the red-haired woman, who is pushed two steps back and keeps her guard up. Camera: low angle, moving with the kick."
+    },
+    {
+      "id": "carrera",
+      "seed": 103,
+      "image": "carrera.jpg",
+      "prompt": "The man in the orange jacket jumps over the wooden crate, lands with both feet on the wet cobblestones, splashing water, and keeps sprinting forward. Camera: rushes backward ahead of him."
+    },
+    {
+      "id": "caida",
+      "seed": 104,
+      "image": "caida.jpg",
+      "prompt": "The man in the leather jacket slips, falls on his side on the wet cobblestones, rolls over once and pushes himself up onto one knee. Camera: drops down with him and follows the roll."
+    },
+    {
+      "id": "persecucion",
+      "seed": 105,
+      "image": "persecucion.jpg",
+      "prompt": "The yellow motorcycle accelerates hard through the gap between the two cars, leaves them behind and leans into the bend of the avenue. Camera: chases close behind the motorcycle at high speed."
+    }
+  ],
+  "extra_loras": []
+}
