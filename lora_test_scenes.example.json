@@ -1,0 +1,39 @@
+{
+  "width": 1280,
+  "height": 720,
+  "scenes": [
+    {
+      "id": "pelea",
+      "fight": true,
+      "seed": 101,
+      "image": "pelea.jpg",
+      "prompt": "The fighter on the left throws a fast right punch, the other one ducks under it and answers with a kick to the ribs. Camera: tracks sideways with them."
+    },
+    {
+      "id": "patada",
+      "fight": true,
+      "seed": 102,
+      "image": "patada.jpg",
+      "prompt": "The woman spins and lands a high kick on her rival's raised arms, pushing them two steps back. Camera: low angle, moving with the kick."
+    },
+    {
+      "id": "carrera",
+      "seed": 103,
+      "image": "carrera.jpg",
+      "prompt": "The man sprints down the alley, jumps over a fallen crate and keeps running. Camera: rushes backward ahead of him."
+    },
+    {
+      "id": "caida",
+      "seed": 104,
+      "image": "caida.jpg",
+      "prompt": "The man loses his balance, falls on his side, rolls once and gets back on his feet. Camera: follows him down and up."
+    },
+    {
+      "id": "persecucion",
+      "seed": 105,
+      "image": "persecucion.jpg",
+      "prompt": "The motorcycle speeds between two cars, leans hard into the curve and accelerates away. Camera: chases close behind."
+    }
+  ],
+  "extra_loras": []
+}
