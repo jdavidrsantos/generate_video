@@ -440,6 +440,44 @@ def low_noise_cfg(job_input):
         return 1.0
 
 
+def mixed_steps(job_input):
+    """"mixed_steps": 12 leaves Lightning out of the high-noise half, where the
+    movement is decided, and keeps it in the low-noise half, which draws the
+    detail. The number is the plain model's full schedule, of which it runs the
+    first half. Compared on 5 action scenes (2026-12-24, 49 frames, L40S):
+    blows land and nothing darkens, in 235 s a clip instead of 116; 20 costs
+    343 s and twists bodies in hard falls. 0 (the default) is Lightning alone."""
+    try:
+        steps = int(job_input.get("mixed_steps") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return min(steps, 40) // 2 * 2 if steps >= 4 else 0
+
+
+def apply_mixed_steps(prompt, job_input):
+    """Call after the usual steps, cfg and LoRAs are set. Returns the steps used."""
+    high_steps = mixed_steps(job_input)
+    if not high_steps:
+        return 0
+    # The second pass keeps Lightning's own short schedule. Halfway through it
+    # is the same noise level as halfway through the longer one.
+    low = prompt["540"]["inputs"]
+    low["steps"] = prompt["569"]["inputs"]["value"]
+    low["start_step"] = prompt["575"]["inputs"]["value"]
+    prompt["569"]["inputs"]["value"] = high_steps
+    prompt["575"]["inputs"]["value"] = high_steps // 2
+    # The plain model needs real guidance on every step, not on the first alone.
+    schedule = prompt["570"]["inputs"]
+    schedule["cfg_scale_start"] = schedule["cfg_scale_end"] = float(job_input.get("mixed_cfg", 3.5))
+    schedule["end_percent"] = 1.0
+    loras = prompt["279"]["inputs"]
+    loras["lora_0"] = "none"
+    if all(loras.get(f"lora_{i}", "none") == "none" for i in range(5)):
+        prompt["220"]["inputs"]["model"] = prompt["556"]["inputs"]["model"]
+        del prompt["279"], prompt["556"]
+    return high_steps
+
+
 # ==========================================
 # 1080p UPSCALE (SeedVR2 3B, ComfyUI native nodes, per the official
 # "Upscale Video (SeedVR2 3B)" blueprint): a one-step video restorer that
@@ -1181,6 +1219,10 @@ def run_job(job, task_id):
                 if lora_low:
                     prompt[low_lora_node_id]["inputs"][f"lora_{i+1}"] = lora_low
                     prompt[low_lora_node_id]["inputs"][f"strength_{i+1}"] = lora_low_weight
+
+    mixed = apply_mixed_steps(prompt, job_input)
+    if mixed:
+        logger.info(f"Mixed: {mixed // 2} high-noise steps without Lightning, then Lightning")
 
     # Finishing needs ComfyUI up to know which custom nodes are installed.
     wait_for_comfy()

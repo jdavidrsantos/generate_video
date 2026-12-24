@@ -150,6 +150,7 @@ The `input` object must contain the following fields. Images can be input using 
 | `seed` | `integer` | No | `42` | Random seed for video generation |
 | `cfg` | `float` | No | `2.0` | CFG scale of the high-noise pass (its first step) |
 | `cfg_low` | `float` | No | `1.0` | CFG scale of the low-noise pass. The Lightning LoRAs are made for 1; above 1 every low-noise step runs the model twice |
+| `mixed_steps` | `integer` | No | `0` | Leaves Lightning out of the high-noise half, where the movement is decided: stronger action for about twice the time. `12` runs 6 plain steps there, then the usual Lightning ones. Not used by talking clips or `svi` |
 | `width` | `integer` | No | `480` | Width of the output video in pixels |
 | `height` | `integer` | No | `832` | Height of the output video in pixels |
 | `length` | `integer` | No | `81` | Length of the generated video |
