@@ -77,6 +77,13 @@ def base_variants():
         variants[f"pelea_{weight}"] = {
             "label": f"Pelea (Wan 2.1), fuerza {weight}", "fight_only": True, "trigger": "dajia, ",
             "loras": [("wan2.1-fight.safetensors", "wan2.1-fight.safetensors", weight)]}
+    # Lightning only in the second half: the plain model decides the movement,
+    # Lightning draws the detail. "high_steps" is the plain model's full
+    # schedule, of which it runs the first half.
+    for steps in (12, 20):
+        variants[f"mixto_{steps}"] = {
+            "label": f"Mixto: movimiento sin Lightning ({steps // 2} pasos), detalle con Lightning",
+            "high_steps": steps}
     # Last: by far the slowest.
     variants["sin_lightning"] = {"label": "Sin Lightning (20 pasos)", "base": None}
     return variants
@@ -118,9 +125,15 @@ def pick_variants(spec, known):
                 if "base" in made:
                     raise SystemExit(f"'{name}': solo una de sus partes puede reemplazar a Lightning.")
                 made["base"] = source["base"]
+            if source.get("high_steps"):
+                if made.get("high_steps"):
+                    raise SystemExit(f"'{name}': solo una de sus partes puede ser mixta.")
+                made["high_steps"] = source["high_steps"]
             made["loras"] += source.get("loras", [])
             made["trigger"] += source.get("trigger", "")
             made["fight_only"] = made.get("fight_only", False) or source.get("fight_only", False)
+        if made.get("high_steps") and made.get("base", True) is None:
+            raise SystemExit(f"'{name}': 'mixto' y 'sin_lightning' no se combinan.")
         if len(made["loras"]) > 4:
             raise SystemExit(f"'{name}': caben 4 LoRAs adicionales como máximo.")
         chosen[name] = made
@@ -187,7 +200,8 @@ def ensure_comfy():
 def build_prompt(workflow, scene, variant, image_name, frames, size, full_steps):
     p = workflow
     no_lightning = "base" in variant and variant["base"] is None
-    steps = full_steps if no_lightning else 4
+    mixed = variant.get("high_steps")
+    steps = mixed or (full_steps if no_lightning else 4)
     p["244"]["inputs"]["image"] = image_name
     p["235"]["inputs"]["value"], p["236"]["inputs"]["value"] = size
     p["541"]["inputs"]["num_frames"] = frames
@@ -200,17 +214,21 @@ def build_prompt(workflow, scene, variant, image_name, frames, size, full_steps)
     p["575"]["inputs"]["value"] = max(1, steps // 2)
     # Lightning is distilled for cfg 1 (2 on the first step only, as in
     # production); the plain model needs real guidance on every step.
-    cfg = 3.5 if no_lightning else 2.0
+    cfg = 3.5 if no_lightning or mixed else 2.0
     p["570"]["inputs"]["cfg_scale_start"] = p["570"]["inputs"]["cfg_scale_end"] = cfg
-    if no_lightning:
+    if no_lightning or mixed:
         p["570"]["inputs"]["end_percent"] = 1.0
+    if mixed:
+        # Halfway through 4 steps is the same noise level as halfway through
+        # the longer schedule, so Lightning picks up where the first pass ends.
+        p["540"]["inputs"]["steps"], p["540"]["inputs"]["start_step"] = 4, 2
     p["540"]["inputs"]["cfg"] = 3.5 if no_lightning else 1.0
 
     for side, node in enumerate(("279", "553")):
         slots = p[node]["inputs"]
         if variant.get("base"):
             slots["lora_0"] = variant["base"][side]
-        elif no_lightning:
+        if no_lightning or (mixed and side == 0):
             slots["lora_0"] = "none"
         for i, lora in enumerate(variant.get("loras", []), start=1):
             if lora[side]:
@@ -221,6 +239,9 @@ def build_prompt(workflow, scene, variant, image_name, frames, size, full_steps)
             p[sampler]["inputs"]["model"] = p[node]["inputs"]["model"]
         for node in ("279", "553", "552", "556"):
             del p[node]
+    if mixed and not any(lora[0] for lora in variant.get("loras", [])):
+        p["220"]["inputs"]["model"] = p["556"]["inputs"]["model"]
+        del p["279"], p["556"]
     return p
 
 
